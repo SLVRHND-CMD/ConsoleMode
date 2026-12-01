@@ -68,6 +68,7 @@ internal sealed class FakeRtssService : IRtssService
     public string? ProfilesDirectory { get; set; } = @"C:\RTSS\Profiles";
     public bool HasWritePermission { get; set; } = true;
     public bool FailApply { get; set; }
+    public bool FailRestore { get; set; }
     public bool LaunchResult { get; set; } = true;
 
     public Dictionary<string, int?> StoredLimits { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -118,7 +119,7 @@ internal sealed class FakeRtssService : IRtssService
 
     public bool RestoreFramerateLimit(string exeName, int? previousLimit)
     {
-        if (IsProtectedExecutable(exeName))
+        if (IsProtectedExecutable(exeName) || FailRestore)
         {
             return false;
         }
@@ -178,6 +179,7 @@ internal sealed class FakeConfigStore : IConfigStore
         Recovery = new RecoveryState
         {
             OriginalRefreshRateHz = state.OriginalRefreshRateHz,
+            AppliedRefreshRateHz = state.AppliedRefreshRateHz,
             ActiveExeName = state.ActiveExeName,
             RefreshRateWasChanged = state.RefreshRateWasChanged,
             RtssProfileWasModified = state.RtssProfileWasModified,

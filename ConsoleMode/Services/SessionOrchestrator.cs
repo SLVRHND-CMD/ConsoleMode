@@ -89,6 +89,7 @@ public sealed class SessionOrchestrator : IDisposable
     public bool RecoverIfNeeded()
     {
         bool recovered = false;
+        bool anyRestoreFailed = false;
 
         lock (_stateLock)
         {
@@ -100,33 +101,76 @@ public sealed class SessionOrchestrator : IDisposable
 
             _logger.Warn(
                 "Recovery",
-                $"Found stale recovery state for '{recovery.ActiveExeName}' saved at {recovery.SavedAtUtc:O} (origHz={recovery.OriginalRefreshRateHz}, rtssModified={recovery.RtssProfileWasModified}, hzChanged={recovery.RefreshRateWasChanged}).");
+                $"Found stale recovery state for '{recovery.ActiveExeName}' saved at {recovery.SavedAtUtc:O} (origHz={recovery.OriginalRefreshRateHz}, appliedHz={recovery.AppliedRefreshRateHz?.ToString() ?? "none"}, rtssModified={recovery.RtssProfileWasModified}, hzChanged={recovery.RefreshRateWasChanged}).");
 
             if (recovery.RefreshRateWasChanged && recovery.OriginalRefreshRateHz > 0)
             {
-                _displayService.SetRefreshRate(recovery.OriginalRefreshRateHz);
-                recovered = true;
+                DisplayCapabilities caps = _displayService.GetPrimaryDisplayCapabilities();
+                if (recovery.AppliedRefreshRateHz.HasValue &&
+                    caps.CurrentRefreshRateHz != recovery.AppliedRefreshRateHz.Value)
+                {
+                    _logger.Info(
+                        "Recovery",
+                        $"Skipped display restore: current display is {caps.CurrentRefreshRateHz}Hz (expected applied {recovery.AppliedRefreshRateHz.Value}Hz); likely already reverted.");
+                    recovery.RefreshRateWasChanged = false;
+                    recovery.AppliedRefreshRateHz = null;
+                }
+                else
+                {
+                    bool hzOk = _displayService.SetRefreshRate(recovery.OriginalRefreshRateHz);
+                    if (hzOk)
+                    {
+                        recovery.RefreshRateWasChanged = false;
+                        recovery.AppliedRefreshRateHz = null;
+                        recovered = true;
+                    }
+                    else
+                    {
+                        anyRestoreFailed = true;
+                        _logger.Error("Recovery", $"Failed to restore display refresh rate to {recovery.OriginalRefreshRateHz}Hz.");
+                    }
+                }
             }
 
             if (recovery.RtssProfileWasModified &&
                 !string.IsNullOrWhiteSpace(recovery.ActiveExeName) &&
                 !_rtssService.IsProtectedExecutable(recovery.ActiveExeName))
             {
-                _rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit);
-                recovered = true;
+                bool rtssOk = _rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit);
+                if (rtssOk)
+                {
+                    recovery.RtssProfileWasModified = false;
+                    recovered = true;
+                }
+                else
+                {
+                    anyRestoreFailed = true;
+                    _logger.Error("Recovery", $"Failed to restore RTSS frame cap for '{recovery.ActiveExeName}'.");
+                }
             }
 
-            _configStore.ClearRecoveryState();
-            _currentRecovery = null;
             State = SessionState.Idle;
             ActiveProfile = null;
             ActiveTargetRefreshRateHz = null;
-            LastStatusMessage = recovered
-                ? "Recovered display and frame cap after unexpected exit."
-                : "Ready";
+
+            if (!anyRestoreFailed)
+            {
+                _configStore.ClearRecoveryState();
+                _currentRecovery = null;
+                LastStatusMessage = recovered
+                    ? "Recovered display and frame cap after unexpected exit."
+                    : "Ready";
+            }
+            else
+            {
+                _configStore.SaveRecoveryStateAtomic(recovery);
+                _currentRecovery = recovery;
+                LastStatusMessage = "Warning: Could not fully restore previous display/RTSS state. Recovery snapshot kept for retry.";
+                _logger.Warn("Recovery", LastStatusMessage);
+            }
         }
 
-        if (recovered)
+        if (recovered && !anyRestoreFailed)
         {
             _logger.Info("Recovery", "Crash recovery completed cleanly.");
         }
@@ -141,6 +185,7 @@ public sealed class SessionOrchestrator : IDisposable
 
         bool shouldRaise = false;
         bool activated = false;
+        bool needWatcherSync = false;
 
         lock (_stateLock)
         {
@@ -158,9 +203,28 @@ public sealed class SessionOrchestrator : IDisposable
                 return false;
             }
 
+            DisplayCapabilities preCaps = _displayService.GetPrimaryDisplayCapabilities();
+            if (!preCaps.IsModeSupported(profile.TargetFpsMode, profile.SyncStrategy))
+            {
+                LastStatusMessage = $"Monitor ({preCaps.MaxRefreshRateHz}Hz max) does not support {profile.TargetFpsMode}.";
+                _logger.Warn("Session", $"Activation blocked for '{profile.ExeName}': {LastStatusMessage}");
+                return false;
+            }
+
             if (State != SessionState.Idle)
             {
-                DeactivateInternal();
+                (bool fullyRestored, bool changed) = DeactivateInternal();
+                if (changed)
+                {
+                    shouldRaise = true;
+                    needWatcherSync = true;
+                }
+
+                if (!fullyRestored)
+                {
+                    _logger.Warn("Session", $"Aborted activation of '{profile.ExeName}' because previous session restore did not complete.");
+                    goto Done;
+                }
             }
 
             DisplayCapabilities caps = _displayService.GetPrimaryDisplayCapabilities();
@@ -168,7 +232,7 @@ public sealed class SessionOrchestrator : IDisposable
             {
                 LastStatusMessage = $"Monitor ({caps.MaxRefreshRateHz}Hz max) does not support {profile.TargetFpsMode}.";
                 _logger.Warn("Session", $"Activation blocked for '{profile.ExeName}': {LastStatusMessage}");
-                return false;
+                goto Done;
             }
 
             int targetFps = DisplayCapabilities.GetTargetFps(profile.TargetFpsMode);
@@ -214,6 +278,7 @@ public sealed class SessionOrchestrator : IDisposable
                 }
 
                 recovery.RefreshRateWasChanged = true;
+                recovery.AppliedRefreshRateHz = targetHz.Value;
                 _configStore.SaveRecoveryStateAtomic(recovery);
             }
 
@@ -222,25 +287,26 @@ public sealed class SessionOrchestrator : IDisposable
                 _vrrProvider.TrySetVrrEnabled(true);
             }
 
+            GameProfile profileSnapshot = profile.Clone();
             bool rtssRunning = _rtssService.IsRunning;
             _currentRecovery = recovery;
             State = isManual ? SessionState.ActiveManual : SessionState.ActiveAuto;
-            ActiveProfile = profile;
+            ActiveProfile = profileSnapshot;
             ActiveTargetRefreshRateHz = targetHz;
             string statusBase = targetHz.HasValue
-                ? $"Active: {profile.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
-                : $"Active: {profile.DisplayName} ({targetFps} FPS / VRR)";
+                ? $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
+                : $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS / VRR)";
             LastStatusMessage = rtssRunning
                 ? statusBase
                 : $"{statusBase} (RTSS not running!)";
 
             _logger.Info(
                 "Session",
-                $"Activated {(isManual ? "Manual" : "Auto")} session for '{profile.DisplayName}' ({profile.ExeName}): mode={profile.TargetFpsMode}, sync={profile.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}, origHz={recovery.OriginalRefreshRateHz}, rtssRunning={rtssRunning}.");
+                $"Activated {(isManual ? "Manual" : "Auto")} session for '{profileSnapshot.DisplayName}' ({profileSnapshot.ExeName}): mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}, origHz={recovery.OriginalRefreshRateHz}, rtssRunning={rtssRunning}.");
 
             if (!rtssRunning)
             {
-                _logger.Warn("Session", $"Session for '{profile.ExeName}' is active while RTSS.exe is not running.");
+                _logger.Warn("Session", $"Session for '{profileSnapshot.ExeName}' is active while RTSS.exe is not running.");
             }
 
             activated = true;
@@ -248,7 +314,7 @@ public sealed class SessionOrchestrator : IDisposable
         }
 
     Done:
-        if (activated)
+        if (activated || needWatcherSync)
         {
             SyncWatchedProcesses();
         }
@@ -267,6 +333,7 @@ public sealed class SessionOrchestrator : IDisposable
 
         bool shouldRaise = false;
         bool result = false;
+        bool needWatcherSync = false;
 
         lock (_stateLock)
         {
@@ -278,8 +345,18 @@ public sealed class SessionOrchestrator : IDisposable
             if (updatedProfile.TargetFpsMode == TargetFpsMode.Off)
             {
                 _logger.Info("Session", $"Active profile '{updatedProfile.ExeName}' changed to Off; deactivating session.");
-                result = DeactivateInternal();
-                shouldRaise = result;
+                (bool fullyRestored, bool changed) = DeactivateInternal();
+                result = fullyRestored;
+                shouldRaise = changed;
+                needWatcherSync = changed;
+                goto Done;
+            }
+
+            if (_rtssService.IsProtectedExecutable(updatedProfile.ExeName))
+            {
+                LastStatusMessage = $"Blocked protected process '{updatedProfile.ExeName}'.";
+                _logger.Warn("Session", LastStatusMessage);
+                shouldRaise = true;
                 goto Done;
             }
 
@@ -323,6 +400,7 @@ public sealed class SessionOrchestrator : IDisposable
                 if (_currentRecovery is not null)
                 {
                     _currentRecovery.RefreshRateWasChanged = targetHz.Value != originalHz;
+                    _currentRecovery.AppliedRefreshRateHz = _currentRecovery.RefreshRateWasChanged ? targetHz.Value : null;
                     _configStore.SaveRecoveryStateAtomic(_currentRecovery);
                 }
             }
@@ -332,6 +410,7 @@ public sealed class SessionOrchestrator : IDisposable
                 if (_displayService.SetRefreshRate(originalHz))
                 {
                     _currentRecovery.RefreshRateWasChanged = false;
+                    _currentRecovery.AppliedRefreshRateHz = null;
                     _configStore.SaveRecoveryStateAtomic(_currentRecovery);
                 }
             }
@@ -341,25 +420,31 @@ public sealed class SessionOrchestrator : IDisposable
                 _vrrProvider.TrySetVrrEnabled(true);
             }
 
-            ActiveProfile = updatedProfile;
+            GameProfile profileSnapshot = updatedProfile.Clone();
+            ActiveProfile = profileSnapshot;
             ActiveTargetRefreshRateHz = targetHz;
             bool rtssRunning = _rtssService.IsRunning;
             string statusBase = targetHz.HasValue
-                ? $"Active: {updatedProfile.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
-                : $"Active: {updatedProfile.DisplayName} ({targetFps} FPS / VRR)";
+                ? $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
+                : $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS / VRR)";
             LastStatusMessage = rtssRunning
                 ? statusBase
                 : $"{statusBase} (RTSS not running!)";
 
             _logger.Info(
                 "Session",
-                $"Hot-reloaded active session for '{updatedProfile.ExeName}': mode={updatedProfile.TargetFpsMode}, sync={updatedProfile.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}.");
+                $"Hot-reloaded active session for '{profileSnapshot.ExeName}': mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}.");
 
             result = true;
             shouldRaise = true;
         }
 
     Done:
+        if (needWatcherSync)
+        {
+            SyncWatchedProcesses();
+        }
+
         if (shouldRaise)
         {
             StateChanged?.Invoke(this, EventArgs.Empty);
@@ -370,19 +455,20 @@ public sealed class SessionOrchestrator : IDisposable
 
     public bool Deactivate()
     {
-        bool deactivated;
+        bool fullyRestored;
+        bool changed;
         lock (_stateLock)
         {
-            deactivated = DeactivateInternal();
+            (fullyRestored, changed) = DeactivateInternal();
         }
 
-        if (deactivated)
+        if (changed)
         {
             SyncWatchedProcesses();
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        return deactivated;
+        return fullyRestored;
     }
 
     public SessionVerificationResult VerifyCurrentState()
@@ -432,6 +518,11 @@ public sealed class SessionOrchestrator : IDisposable
             summary = $"Warning: LosslessScaling.exe has an RTSS cap ({lossLessLimit} FPS) — frame generation may stutter";
             _logger.Warn("Verify", summary);
         }
+        else if (!rtssWritable)
+        {
+            summary = $"RTSS Profiles folder is not writable | Display: {caps.CurrentRefreshRateHz}Hz";
+            _logger.Warn("Verify", summary);
+        }
         else if (state == SessionState.Idle || activeProfile is null)
         {
             summary = $"Verified Idle | RTSS running & writable | Display: {caps.CurrentRefreshRateHz}Hz (Max {caps.MaxRefreshRateHz}Hz)";
@@ -476,16 +567,18 @@ public sealed class SessionOrchestrator : IDisposable
             Summary: summary);
     }
 
-    private bool DeactivateInternal()
+    private (bool FullyRestored, bool Changed) DeactivateInternal()
     {
         RecoveryState? recovery = _currentRecovery ?? _configStore.LoadRecoveryState();
         if (State == SessionState.Idle && recovery is null)
         {
-            return false;
+            return (false, false);
         }
 
         AppConfig config = _configStore.LoadConfig();
         string? prevExe = ActiveProfile?.ExeName ?? recovery?.ActiveExeName;
+        bool rtssFailed = false;
+        bool hzFailed = false;
 
         if (recovery is not null)
         {
@@ -493,25 +586,70 @@ public sealed class SessionOrchestrator : IDisposable
                 !string.IsNullOrWhiteSpace(recovery.ActiveExeName) &&
                 !_rtssService.IsProtectedExecutable(recovery.ActiveExeName))
             {
-                _rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit);
+                if (_rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit))
+                {
+                    recovery.RtssProfileWasModified = false;
+                }
+                else
+                {
+                    rtssFailed = true;
+                    _logger.Error("Session", $"Failed to restore RTSS frame cap for '{recovery.ActiveExeName}' during deactivation.");
+                }
             }
 
-            if (recovery.RefreshRateWasChanged &&
-                recovery.OriginalRefreshRateHz > 0 &&
-                config.Global.RestoreRefreshRateOnExit)
+            if (recovery.RefreshRateWasChanged && recovery.OriginalRefreshRateHz > 0)
             {
-                _displayService.SetRefreshRate(recovery.OriginalRefreshRateHz);
+                if (config.Global.RestoreRefreshRateOnExit)
+                {
+                    if (_displayService.SetRefreshRate(recovery.OriginalRefreshRateHz))
+                    {
+                        recovery.RefreshRateWasChanged = false;
+                        recovery.AppliedRefreshRateHz = null;
+                    }
+                    else
+                    {
+                        hzFailed = true;
+                        _logger.Error("Session", $"Failed to restore display refresh rate to {recovery.OriginalRefreshRateHz}Hz during deactivation.");
+                    }
+                }
+                else
+                {
+                    recovery.RefreshRateWasChanged = false;
+                    recovery.AppliedRefreshRateHz = null;
+                }
             }
+        }
+
+        State = SessionState.Idle;
+        ActiveProfile = null;
+        ActiveTargetRefreshRateHz = null;
+
+        if (rtssFailed || hzFailed)
+        {
+            _configStore.SaveRecoveryStateAtomic(recovery!);
+            _currentRecovery = recovery;
+
+            var failedParts = new List<string>();
+            if (rtssFailed)
+            {
+                failedParts.Add("RTSS frame cap");
+            }
+
+            if (hzFailed)
+            {
+                failedParts.Add("monitor refresh rate");
+            }
+
+            LastStatusMessage = $"Warning: Could not restore {string.Join(" and ", failedParts)}. Recovery snapshot kept for retry.";
+            _logger.Warn("Session", $"Partial deactivation for '{prevExe ?? "unknown"}': {LastStatusMessage}");
+            return (false, true);
         }
 
         _configStore.ClearRecoveryState();
         _currentRecovery = null;
-        State = SessionState.Idle;
-        ActiveProfile = null;
-        ActiveTargetRefreshRateHz = null;
         LastStatusMessage = "Ready";
         _logger.Info("Session", $"Deactivated session for '{prevExe ?? "unknown"}'; restored desktop state.");
-        return true;
+        return (true, true);
     }
 
     private void OnProfileProcessStarted(object? sender, string exeName)

@@ -341,6 +341,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _isShuttingDown = true;
+        _processWatcher?.Stop();
+        TryEmergencyRestore("Application exit");
         SystemEvents.SessionEnding -= OnSystemSessionEnding;
         DispatcherUnhandledException -= OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException -= OnCurrentDomainUnhandledException;

@@ -3,6 +3,7 @@ namespace ConsoleMode.Models;
 public sealed class RecoveryState
 {
     public int OriginalRefreshRateHz { get; set; }
+    public int? AppliedRefreshRateHz { get; set; }
     public string ActiveExeName { get; set; } = string.Empty;
     public bool RefreshRateWasChanged { get; set; }
     public bool RtssProfileWasModified { get; set; }

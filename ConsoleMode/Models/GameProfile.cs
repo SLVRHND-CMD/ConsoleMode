@@ -22,4 +22,14 @@ public sealed class GameProfile
     public TargetFpsMode TargetFpsMode { get; set; } = TargetFpsMode.Balanced40;
     public SyncStrategy SyncStrategy { get; set; } = SyncStrategy.FixedIntegerRefresh;
     public bool AutoApply { get; set; } = true;
+
+    public GameProfile Clone() => new()
+    {
+        Id = Id,
+        ExeName = ExeName,
+        DisplayName = DisplayName,
+        TargetFpsMode = TargetFpsMode,
+        SyncStrategy = SyncStrategy,
+        AutoApply = AutoApply
+    };
 }

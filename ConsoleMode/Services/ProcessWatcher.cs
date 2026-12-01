@@ -28,9 +28,9 @@ public sealed class ProcessWatcher : IProcessWatcher
     private readonly IAppLogger _logger;
     private readonly object _sync = new();
 
+    private readonly HashSet<string> _runningWatchedExes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _missingSinceByExe = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _watchedExes = new(StringComparer.OrdinalIgnoreCase);
-    private string? _activeDetectedExe;
-    private DateTimeOffset? _missingSinceUtc;
     private CancellationTokenSource? _cts;
     private Task? _pollTask;
     private bool _disposed;
@@ -72,6 +72,13 @@ public sealed class ProcessWatcher : IProcessWatcher
                 .Select(name => Path.GetFileName(name.Trim()))
                 .Where(name => !RtssService.CheckProtectedExecutable(name))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            _runningWatchedExes.RemoveWhere(exe => !_watchedExes.Contains(exe));
+            foreach (string staleExe in _missingSinceByExe.Keys.Where(exe => !_watchedExes.Contains(exe)).ToList())
+            {
+                _missingSinceByExe.Remove(staleExe);
+            }
+
             updated = new HashSet<string>(_watchedExes, StringComparer.OrdinalIgnoreCase);
         }
 
@@ -131,10 +138,14 @@ public sealed class ProcessWatcher : IProcessWatcher
 
     public void PollOnce()
     {
-        HashSet<string> watchedSnapshot;
         lock (_sync)
         {
-            watchedSnapshot = new HashSet<string>(_watchedExes, StringComparer.OrdinalIgnoreCase);
+            if (_watchedExes.Count == 0)
+            {
+                _runningWatchedExes.Clear();
+                _missingSinceByExe.Clear();
+                return;
+            }
         }
 
         IReadOnlyCollection<string> runningProcesses;
@@ -151,74 +162,80 @@ public sealed class ProcessWatcher : IProcessWatcher
         var runningSet = runningProcesses as HashSet<string>
             ?? new HashSet<string>(runningProcesses, StringComparer.OrdinalIgnoreCase);
 
-        string? startedExe = null;
-        string? exitedExe = null;
-        string? missingStartedExe = null;
-        string? recoveredBeforeDebounceExe = null;
+        var startedExes = new List<string>();
+        var exitedExes = new List<string>();
+        var missingStartedExes = new List<string>();
+        var recoveredBeforeDebounceExes = new List<string>();
         DateTimeOffset now = _clock();
 
         lock (_sync)
         {
-            if (_activeDetectedExe is not null)
+            foreach (string trackedExe in _runningWatchedExes.ToList())
             {
-                if (runningSet.Contains(_activeDetectedExe))
+                if (!_watchedExes.Contains(trackedExe))
                 {
-                    if (_missingSinceUtc is not null)
-                    {
-                        recoveredBeforeDebounceExe = _activeDetectedExe;
-                    }
+                    _runningWatchedExes.Remove(trackedExe);
+                    _missingSinceByExe.Remove(trackedExe);
+                    continue;
+                }
 
-                    _missingSinceUtc = null;
+                if (runningSet.Contains(trackedExe))
+                {
+                    if (_missingSinceByExe.Remove(trackedExe))
+                    {
+                        recoveredBeforeDebounceExes.Add(trackedExe);
+                    }
                 }
                 else
                 {
-                    if (_missingSinceUtc is null)
+                    if (!_missingSinceByExe.TryGetValue(trackedExe, out DateTimeOffset missingSince))
                     {
-                        _missingSinceUtc = now;
-                        missingStartedExe = _activeDetectedExe;
+                        missingSince = now;
+                        _missingSinceByExe[trackedExe] = missingSince;
+                        missingStartedExes.Add(trackedExe);
                     }
 
-                    if (now - _missingSinceUtc.Value >= _exitDebounce)
+                    if (now - missingSince >= _exitDebounce)
                     {
-                        exitedExe = _activeDetectedExe;
-                        _activeDetectedExe = null;
-                        _missingSinceUtc = null;
+                        _runningWatchedExes.Remove(trackedExe);
+                        _missingSinceByExe.Remove(trackedExe);
+                        missingStartedExes.Remove(trackedExe);
+                        exitedExes.Add(trackedExe);
                     }
                 }
             }
 
-            if (_activeDetectedExe is null)
+            foreach (string watchedExe in _watchedExes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
-                string? matchedExe = watchedSnapshot.FirstOrDefault(runningSet.Contains);
-                if (matchedExe is not null)
+                if (!_runningWatchedExes.Contains(watchedExe) && runningSet.Contains(watchedExe))
                 {
-                    _activeDetectedExe = matchedExe;
-                    _missingSinceUtc = null;
-                    startedExe = matchedExe;
+                    _runningWatchedExes.Add(watchedExe);
+                    _missingSinceByExe.Remove(watchedExe);
+                    startedExes.Add(watchedExe);
                 }
             }
         }
 
-        if (recoveredBeforeDebounceExe is not null)
+        foreach (string exe in recoveredBeforeDebounceExes)
         {
-            _logger.Info("Watcher", $"Process '{recoveredBeforeDebounceExe}' reappeared before exit debounce elapsed.");
+            _logger.Info("Watcher", $"Process '{exe}' reappeared before exit debounce elapsed.");
         }
 
-        if (missingStartedExe is not null && exitedExe is null)
+        foreach (string exe in missingStartedExes)
         {
-            _logger.Info("Watcher", $"Process '{missingStartedExe}' is no longer running; starting {_exitDebounce.TotalSeconds:0.#}s exit debounce.");
+            _logger.Info("Watcher", $"Process '{exe}' is no longer running; starting {_exitDebounce.TotalSeconds:0.#}s exit debounce.");
         }
 
-        if (exitedExe is not null)
+        foreach (string exe in exitedExes)
         {
-            _logger.Info("Watcher", $"Confirmed exit for '{exitedExe}'.");
-            ProfileProcessExited?.Invoke(this, exitedExe);
+            _logger.Info("Watcher", $"Confirmed exit for '{exe}'.");
+            ProfileProcessExited?.Invoke(this, exe);
         }
 
-        if (startedExe is not null)
+        foreach (string exe in startedExes)
         {
-            _logger.Info("Watcher", $"Detected launch of watched executable '{startedExe}'.");
-            ProfileProcessStarted?.Invoke(this, startedExe);
+            _logger.Info("Watcher", $"Detected launch of watched executable '{exe}'.");
+            ProfileProcessStarted?.Invoke(this, exe);
         }
     }
 
@@ -302,15 +319,27 @@ public sealed class ProcessWatcher : IProcessWatcher
         using var timer = new PeriodicTimer(_pollInterval);
         try
         {
-            PollOnce();
+            SafePollOnce();
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                PollOnce();
+                SafePollOnce();
             }
         }
         catch (OperationCanceledException)
         {
             // Normal cancellation on Stop().
+        }
+    }
+
+    private void SafePollOnce()
+    {
+        try
+        {
+            PollOnce();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.Error("Watcher", "Unhandled error in ProcessWatcher poll tick.", ex);
         }
     }
 
