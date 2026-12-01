@@ -11,10 +11,15 @@ public sealed class DisplayService : IDisplayService
     private const uint DM_PELSWIDTH = 0x00080000;
     private const uint DM_PELSHEIGHT = 0x00100000;
     private const uint DM_DISPLAYFREQUENCY = 0x00400000;
+    private const uint DM_INTERLACED = 0x00000002;
     private const uint CDS_TEST = 0x00000002;
     private const int DISP_CHANGE_SUCCESSFUL = 0;
     private const uint DISPLAY_DEVICE_ACTIVE = 0x00000001;
     private const uint DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004;
+    private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+    private const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+    private const int ERROR_SUCCESS = 0;
+    private const int ERROR_INSUFFICIENT_BUFFER = 122;
 
     private readonly IAppLogger _logger;
 
@@ -26,9 +31,10 @@ public sealed class DisplayService : IDisplayService
     public DisplayCapabilities GetPrimaryDisplayCapabilities()
     {
         string deviceName = GetPrimaryDisplayDeviceName();
+        string? targetDevice = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName;
 
         DEVMODEW currentMode = CreateDevMode();
-        if (!EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref currentMode))
+        if (!EnumDisplaySettingsW(targetDevice, ENUM_CURRENT_SETTINGS, ref currentMode))
         {
             _logger.Warn("Display", $"EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS) failed for '{deviceName}' (win32={Marshal.GetLastWin32Error()}).");
             return new DisplayCapabilities
@@ -51,11 +57,12 @@ public sealed class DisplayService : IDisplayService
 
         int modeIndex = 0;
         DEVMODEW enumeratedMode = CreateDevMode();
-        while (EnumDisplaySettingsW(null, modeIndex, ref enumeratedMode))
+        while (EnumDisplaySettingsW(targetDevice, modeIndex, ref enumeratedMode))
         {
             if (enumeratedMode.dmPelsWidth == currentMode.dmPelsWidth &&
                 enumeratedMode.dmPelsHeight == currentMode.dmPelsHeight &&
                 enumeratedMode.dmBitsPerPel == currentMode.dmBitsPerPel &&
+                (enumeratedMode.dmDisplayFlags & DM_INTERLACED) == 0 &&
                 enumeratedMode.dmDisplayFrequency > 0)
             {
                 supportedRates.Add((int)enumeratedMode.dmDisplayFrequency);
@@ -65,6 +72,13 @@ public sealed class DisplayService : IDisplayService
             enumeratedMode = CreateDevMode();
         }
 
+        double? exactHz = TryGetExactRefreshRateHz(deviceName);
+        var exactMap = new Dictionary<int, double>();
+        if (exactHz is > 0 && currentHz > 0)
+        {
+            exactMap[currentHz] = exactHz.Value;
+        }
+
         return new DisplayCapabilities
         {
             DeviceName = deviceName,
@@ -72,7 +86,9 @@ public sealed class DisplayService : IDisplayService
             Height = height,
             BitsPerPel = bpp,
             CurrentRefreshRateHz = currentHz,
-            SupportedRefreshRatesHz = supportedRates.ToList()
+            ExactRefreshRateHz = exactHz,
+            SupportedRefreshRatesHz = supportedRates.ToList(),
+            ExactRefreshRatesByNominalHz = exactMap
         };
     }
 
@@ -84,8 +100,11 @@ public sealed class DisplayService : IDisplayService
             return false;
         }
 
+        string deviceName = GetPrimaryDisplayDeviceName();
+        string? targetDevice = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName;
+
         DEVMODEW mode = CreateDevMode();
-        if (!EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref mode))
+        if (!EnumDisplaySettingsW(targetDevice, ENUM_CURRENT_SETTINGS, ref mode))
         {
             _logger.Error("Display", $"EnumDisplaySettingsW failed before switching to {refreshRateHz}Hz (win32={Marshal.GetLastWin32Error()}).");
             return false;
@@ -100,15 +119,16 @@ public sealed class DisplayService : IDisplayService
 
         mode.dmFields = DM_DISPLAYFREQUENCY | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
         mode.dmDisplayFrequency = (uint)refreshRateHz;
+        mode.dmDisplayFlags &= ~DM_INTERLACED;
 
-        int testResult = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
+        int testResult = ChangeDisplaySettingsExW(targetDevice, ref mode, IntPtr.Zero, CDS_TEST, IntPtr.Zero);
         if (testResult != DISP_CHANGE_SUCCESSFUL)
         {
             _logger.Warn("Display", $"CDS_TEST failed for {refreshRateHz}Hz (from {previousHz}Hz): {DescribeDispChangeResult(testResult)}.");
             return false;
         }
 
-        int applyResult = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 0, IntPtr.Zero);
+        int applyResult = ChangeDisplaySettingsExW(targetDevice, ref mode, IntPtr.Zero, 0, IntPtr.Zero);
         if (applyResult != DISP_CHANGE_SUCCESSFUL)
         {
             _logger.Error("Display", $"ChangeDisplaySettingsExW apply failed for {refreshRateHz}Hz (from {previousHz}Hz): {DescribeDispChangeResult(applyResult)}.");
@@ -116,7 +136,7 @@ public sealed class DisplayService : IDisplayService
         }
 
         DEVMODEW verifiedMode = CreateDevMode();
-        if (EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref verifiedMode))
+        if (EnumDisplaySettingsW(targetDevice, ENUM_CURRENT_SETTINGS, ref verifiedMode))
         {
             int verifiedHz = (int)verifiedMode.dmDisplayFrequency;
             if (verifiedHz != refreshRateHz)
@@ -134,6 +154,83 @@ public sealed class DisplayService : IDisplayService
         }
 
         return true;
+    }
+
+    private double? TryGetExactRefreshRateHz(string deviceName)
+    {
+        try
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                int sizeResult = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount);
+                if (sizeResult != ERROR_SUCCESS || pathCount == 0)
+                {
+                    return null;
+                }
+
+                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+                var modes = new DISPLAYCONFIG_MODE_INFO[Math.Max(1u, modeCount)];
+                uint activeModeCount = modeCount;
+
+                int queryResult = QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    ref pathCount,
+                    paths,
+                    ref activeModeCount,
+                    modes,
+                    IntPtr.Zero);
+
+                if (queryResult == ERROR_INSUFFICIENT_BUFFER)
+                {
+                    continue;
+                }
+
+                if (queryResult != ERROR_SUCCESS)
+                {
+                    return null;
+                }
+
+                for (int i = 0; i < pathCount; i++)
+                {
+                    DISPLAYCONFIG_PATH_INFO path = paths[i];
+                    var sourceName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+                    {
+                        header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                        {
+                            type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                            size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
+                            adapterId = path.sourceInfo.adapterId,
+                            id = path.sourceInfo.id
+                        }
+                    };
+
+                    if (DisplayConfigGetDeviceInfo(ref sourceName) != ERROR_SUCCESS)
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(sourceName.viewGdiDeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    uint num = path.targetInfo.refreshRate.Numerator;
+                    uint den = path.targetInfo.refreshRate.Denominator;
+                    if (num > 0 && den > 0)
+                    {
+                        return num / (double)den;
+                    }
+                }
+
+                return null;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Display", $"QueryDisplayConfig rational refresh lookup failed for '{deviceName}': {ex.Message}");
+        }
+
+        return null;
     }
 
     private static string DescribeDispChangeResult(int code) => code switch
@@ -202,6 +299,105 @@ public sealed class DisplayService : IDisplayService
         uint iDevNum,
         ref DISPLAY_DEVICEW lpDisplayDevice,
         uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(
+        uint flags,
+        out uint numPathArrayElements,
+        out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(
+        ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool targetAvailable;
+
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        [FieldOffset(0)]
+        public uint infoType;
+
+        [FieldOffset(4)]
+        public uint id;
+
+        [FieldOffset(8)]
+        public LUID adapterId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public uint type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string viewGdiDeviceName;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DISPLAY_DEVICEW

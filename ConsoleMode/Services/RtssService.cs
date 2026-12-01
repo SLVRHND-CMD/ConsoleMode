@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
 using System.Security.Principal;
 using ConsoleMode.Services.Interfaces;
 using Microsoft.Win32;
@@ -14,6 +13,7 @@ public sealed class RtssService : IRtssService
     private const string FramerateLimitDenomProperty = "FramerateLimitDenom";
     private const string DefaultRtssPath = @"C:\Program Files (x86)\RivaTuner Statistics Server";
     private const string RtssHooksDllName = "RTSSHooks64.dll";
+    private static readonly TimeSpan PermissionCacheTtl = TimeSpan.FromSeconds(3);
 
     private static readonly HashSet<string> ProtectedExecutables = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -27,6 +27,16 @@ public sealed class RtssService : IRtssService
 
     private readonly IAppLogger _logger;
     private readonly object _hookLock = new();
+    private readonly object _installLock = new();
+    private readonly object _permissionCacheLock = new();
+
+    private string? _installDirectory;
+    private bool _loggedNotDetected;
+    private string? _cachedPermissionDir;
+    private bool _cachedPermissionResult;
+    private DateTimeOffset _cachedPermissionAtUtc;
+    private bool _disposed;
+
     private nint _hooksModuleHandle;
     private LoadProfileDelegate? _loadProfile;
     private SaveProfileDelegate? _saveProfile;
@@ -37,19 +47,46 @@ public sealed class RtssService : IRtssService
     public RtssService(IAppLogger? logger = null)
     {
         _logger = logger ?? NullAppLogger.Instance;
-        InstallDirectory = ResolveInstallDirectory();
+        _installDirectory = ResolveInstallDirectory();
     }
 
-    public string? InstallDirectory { get; }
+    public string? InstallDirectory
+    {
+        get
+        {
+            lock (_installLock)
+            {
+                if (string.IsNullOrWhiteSpace(_installDirectory) ||
+                    !File.Exists(Path.Combine(_installDirectory, RtssHooksDllName)))
+                {
+                    _installDirectory = ResolveInstallDirectory();
+                }
 
-    public string? ProfilesDirectory =>
-        string.IsNullOrWhiteSpace(InstallDirectory)
-            ? null
-            : Path.Combine(InstallDirectory, "Profiles");
+                return _installDirectory;
+            }
+        }
+    }
 
-    public bool IsInstalled =>
-        !string.IsNullOrWhiteSpace(InstallDirectory) &&
-        File.Exists(Path.Combine(InstallDirectory, RtssHooksDllName));
+    public string? ProfilesDirectory
+    {
+        get
+        {
+            string? installDir = InstallDirectory;
+            return string.IsNullOrWhiteSpace(installDir)
+                ? null
+                : Path.Combine(installDir, "Profiles");
+        }
+    }
+
+    public bool IsInstalled
+    {
+        get
+        {
+            string? installDir = InstallDirectory;
+            return !string.IsNullOrWhiteSpace(installDir) &&
+                   File.Exists(Path.Combine(installDir, RtssHooksDllName));
+        }
+    }
 
     public bool IsRunning
     {
@@ -130,63 +167,87 @@ public sealed class RtssService : IRtssService
             return false;
         }
 
-        try
+        lock (_permissionCacheLock)
         {
-            var identity = WindowsIdentity.GetCurrent();
-            var principal = new WindowsPrincipal(identity);
-            var directoryInfo = new DirectoryInfo(profilesDir);
-            DirectorySecurity security = directoryInfo.GetAccessControl();
-            AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
-
-            bool allowWrite = false;
-            bool denyWrite = false;
-            FileSystemRights requiredRights = FileSystemRights.WriteData | FileSystemRights.CreateFiles;
-
-            foreach (FileSystemAccessRule rule in rules)
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (string.Equals(_cachedPermissionDir, profilesDir, StringComparison.OrdinalIgnoreCase) &&
+                now - _cachedPermissionAtUtc < PermissionCacheTtl)
             {
-                if (rule.IdentityReference is not SecurityIdentifier sid)
-                {
-                    continue;
-                }
-
-                bool matchesUser = (identity.User is not null && sid.Equals(identity.User)) ||
-                                   (identity.Groups?.Contains(sid) ?? false) ||
-                                   principal.IsInRole(sid);
-
-                if (!matchesUser)
-                {
-                    continue;
-                }
-
-                bool touchesRequired = (rule.FileSystemRights & requiredRights) != 0 ||
-                                       (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify ||
-                                       (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl;
-
-                if (!touchesRequired)
-                {
-                    continue;
-                }
-
-                if (rule.AccessControlType == AccessControlType.Deny)
-                {
-                    denyWrite = true;
-                }
-                else if (rule.AccessControlType == AccessControlType.Allow)
-                {
-                    allowWrite = true;
-                }
+                return _cachedPermissionResult;
             }
 
-            return allowWrite && !denyWrite;
-        }
-        catch (Exception ex)
-        {
-            _logger.Error("RTSS", $"Failed to evaluate ACL permissions on '{profilesDir}'.", ex);
-            return false;
+            bool writable = ProbeDirectoryWritable(profilesDir);
+            _cachedPermissionDir = profilesDir;
+            _cachedPermissionResult = writable;
+            _cachedPermissionAtUtc = now;
+            return writable;
         }
     }
 
-    public int? GetCurrentFramerateLimit(string exeName)
+    internal static bool ProbeDirectoryWritable(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+        {
+            return false;
+        }
+
+        string probePath = Path.Combine(directoryPath, $".consolemode_write_probe_{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using var fs = new FileStream(
+                probePath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 1,
+                FileOptions.DeleteOnClose);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(probePath))
+                {
+                    File.Delete(probePath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup if DeleteOnClose did not remove the probe file.
+            }
+        }
+    }
+
+    internal static string? BuildIcaclsGrantArguments(string? profilesDir, string? userSid)
+    {
+        if (string.IsNullOrWhiteSpace(profilesDir) || string.IsNullOrWhiteSpace(userSid))
+        {
+            return null;
+        }
+
+        return $"\"{profilesDir}\" /grant *{userSid.Trim()}:(OI)(CI)M /T";
+    }
+
+    private void InvalidateWritePermissionCache()
+    {
+        lock (_permissionCacheLock)
+        {
+            _cachedPermissionDir = null;
+            _cachedPermissionResult = false;
+            _cachedPermissionAtUtc = default;
+        }
+    }
+
+    public RtssFramerateLimit? GetCurrentFramerateLimit(string exeName)
     {
         if (string.IsNullOrWhiteSpace(exeName))
         {
@@ -201,7 +262,7 @@ public sealed class RtssService : IRtssService
 
         lock (_hookLock)
         {
-            if (!EnsureHooksLoaded())
+            if (_disposed || !EnsureHooksLoaded())
             {
                 return null;
             }
@@ -210,14 +271,9 @@ public sealed class RtssService : IRtssService
             {
                 _loadProfile!(normalizedExe);
                 (int cap, int denom) = ReadFramerateLimitAndDenom();
-                if (cap <= 0)
-                {
-                    return null;
-                }
-
-                return denom > 1
-                    ? (int)Math.Round(cap / (double)denom)
-                    : cap;
+                return cap > 0
+                    ? new RtssFramerateLimit(cap, denom > 1 ? denom : 0)
+                    : null;
             }
             catch (Exception ex)
             {
@@ -227,13 +283,13 @@ public sealed class RtssService : IRtssService
         }
     }
 
-    public bool ApplyFramerateLimit(string exeName, int fpsLimit, out int? previousLimit)
+    public bool ApplyFramerateLimit(string exeName, RtssFramerateLimit targetLimit, out RtssFramerateLimit? previousLimit)
     {
         previousLimit = null;
 
-        if (IsProtectedExecutable(exeName) || fpsLimit < 0)
+        if (targetLimit is null || IsProtectedExecutable(exeName) || targetLimit.Limit < 0 || targetLimit.Denominator < 0)
         {
-            _logger.Warn("RTSS", $"Blocked ApplyFramerateLimit for '{exeName}' (limit={fpsLimit}).");
+            _logger.Warn("RTSS", $"Blocked ApplyFramerateLimit for '{exeName}' (limit={targetLimit?.Limit}, denom={targetLimit?.Denominator}).");
             return false;
         }
 
@@ -250,9 +306,11 @@ public sealed class RtssService : IRtssService
             return false;
         }
 
+        int desiredDenom = targetLimit.Denominator > 1 ? targetLimit.Denominator : 0;
+
         lock (_hookLock)
         {
-            if (!EnsureHooksLoaded())
+            if (_disposed || !EnsureHooksLoaded())
             {
                 return false;
             }
@@ -263,21 +321,26 @@ public sealed class RtssService : IRtssService
                 (int existingCap, int existingDenom) = ReadFramerateLimitAndDenom();
                 if (existingCap > 0)
                 {
-                    previousLimit = existingDenom > 1
-                        ? (int)Math.Round(existingCap / (double)existingDenom)
-                        : existingCap;
+                    previousLimit = new RtssFramerateLimit(existingCap, existingDenom > 1 ? existingDenom : 0);
                 }
 
-                if (existingDenom > 1)
+                if (desiredDenom > 1)
                 {
-                    _logger.Warn("RTSS", $"Profile '{normalizedExe}' had FramerateLimitDenom={existingDenom}; resetting to 0 to prevent fractional scaling.");
+                    if (!SetIntProperty(FramerateLimitDenomProperty, desiredDenom))
+                    {
+                        _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitDenomProperty}', {desiredDenom}) returned FALSE for '{normalizedExe}'.");
+                        return false;
+                    }
+                }
+                else if (existingDenom > 1)
+                {
+                    _logger.Warn("RTSS", $"Profile '{normalizedExe}' had FramerateLimitDenom={existingDenom}; resetting to 0 for integer cap.");
                     SetIntProperty(FramerateLimitDenomProperty, 0);
                 }
 
-                bool setOk = SetIntProperty(FramerateLimitProperty, fpsLimit);
-                if (!setOk)
+                if (!SetIntProperty(FramerateLimitProperty, targetLimit.Limit))
                 {
-                    _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitProperty}', {fpsLimit}) returned FALSE for '{normalizedExe}'.");
+                    _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitProperty}', {targetLimit.Limit}) returned FALSE for '{normalizedExe}'.");
                     return false;
                 }
 
@@ -286,10 +349,22 @@ public sealed class RtssService : IRtssService
 
                 _loadProfile!(normalizedExe);
                 (int verifiedCap, int verifiedDenom) = ReadFramerateLimitAndDenom();
+                bool denomMatches = desiredDenom <= 1
+                    ? verifiedDenom <= 1
+                    : verifiedDenom == desiredDenom;
+
+                if (verifiedCap != targetLimit.Limit || !denomMatches)
+                {
+                    _logger.Error(
+                        "RTSS",
+                        $"RTSS readback mismatch for '{normalizedExe}': expected limit={targetLimit.Limit}, denom={desiredDenom}, but read back limit={verifiedCap}, denom={verifiedDenom}.");
+                    return false;
+                }
+
                 bool rtssRunning = IsRunning;
                 _logger.Info(
                     "RTSS",
-                    $"Applied cap to '{normalizedExe}': target={fpsLimit}, previous={previousLimit?.ToString() ?? "none"}, readback={verifiedCap} (denom={verifiedDenom}), rtssRunning={rtssRunning}.");
+                    $"Applied cap to '{normalizedExe}': target={targetLimit.Limit} (denom={desiredDenom}), previous={previousLimit?.FormatDisplay() ?? "none"}, readback={verifiedCap} (denom={verifiedDenom}), rtssRunning={rtssRunning}.");
 
                 if (!rtssRunning)
                 {
@@ -300,13 +375,13 @@ public sealed class RtssService : IRtssService
             }
             catch (Exception ex)
             {
-                _logger.Error("RTSS", $"Exception applying FramerateLimit={fpsLimit} for '{normalizedExe}'.", ex);
+                _logger.Error("RTSS", $"Exception applying FramerateLimit={targetLimit.Limit} (denom={desiredDenom}) for '{normalizedExe}'.", ex);
                 return false;
             }
         }
     }
 
-    public bool RestoreFramerateLimit(string exeName, int? previousLimit)
+    public bool RestoreFramerateLimit(string exeName, RtssFramerateLimit? previousLimit)
     {
         if (IsProtectedExecutable(exeName))
         {
@@ -327,11 +402,14 @@ public sealed class RtssService : IRtssService
             return false;
         }
 
-        int restoredValue = previousLimit is > 0 ? previousLimit.Value : 0;
+        int restoredCap = previousLimit?.IsCapped == true ? previousLimit.Limit : 0;
+        int restoredDenom = previousLimit?.IsCapped == true && previousLimit.Denominator > 1
+            ? previousLimit.Denominator
+            : 0;
 
         lock (_hookLock)
         {
-            if (!EnsureHooksLoaded())
+            if (_disposed || !EnsureHooksLoaded())
             {
                 return false;
             }
@@ -340,26 +418,49 @@ public sealed class RtssService : IRtssService
             {
                 _loadProfile!(normalizedExe);
                 (_, int existingDenom) = ReadFramerateLimitAndDenom();
-                if (existingDenom > 1)
+
+                if (restoredDenom > 1)
+                {
+                    if (!SetIntProperty(FramerateLimitDenomProperty, restoredDenom))
+                    {
+                        _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitDenomProperty}', {restoredDenom}) returned FALSE during restore for '{normalizedExe}'.");
+                        return false;
+                    }
+                }
+                else if (existingDenom > 1)
                 {
                     SetIntProperty(FramerateLimitDenomProperty, 0);
                 }
 
-                bool setOk = SetIntProperty(FramerateLimitProperty, restoredValue);
-                if (!setOk)
+                if (!SetIntProperty(FramerateLimitProperty, restoredCap))
                 {
-                    _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitProperty}', {restoredValue}) returned FALSE during restore for '{normalizedExe}'.");
+                    _logger.Error("RTSS", $"SetProfileProperty('{FramerateLimitProperty}', {restoredCap}) returned FALSE during restore for '{normalizedExe}'.");
                     return false;
                 }
 
                 _saveProfile!(normalizedExe);
                 _updateProfiles!();
-                _logger.Info("RTSS", $"Restored '{normalizedExe}' FramerateLimit to {restoredValue} (uncapped=0).");
+
+                _loadProfile!(normalizedExe);
+                (int verifiedCap, int verifiedDenom) = ReadFramerateLimitAndDenom();
+                bool denomMatches = restoredDenom <= 1
+                    ? verifiedDenom <= 1
+                    : verifiedDenom == restoredDenom;
+
+                if (verifiedCap != restoredCap || !denomMatches)
+                {
+                    _logger.Error(
+                        "RTSS",
+                        $"RTSS restore readback mismatch for '{normalizedExe}': expected limit={restoredCap}, denom={restoredDenom}, but read back limit={verifiedCap}, denom={verifiedDenom}.");
+                    return false;
+                }
+
+                _logger.Info("RTSS", $"Restored '{normalizedExe}' FramerateLimit to {restoredCap} (denom={restoredDenom}, uncapped=0).");
                 return true;
             }
             catch (Exception ex)
             {
-                _logger.Error("RTSS", $"Exception restoring FramerateLimit={restoredValue} for '{normalizedExe}'.", ex);
+                _logger.Error("RTSS", $"Exception restoring FramerateLimit={restoredCap} (denom={restoredDenom}) for '{normalizedExe}'.", ex);
                 return false;
             }
         }
@@ -374,13 +475,21 @@ public sealed class RtssService : IRtssService
             return false;
         }
 
+        string? userSid = WindowsIdentity.GetCurrent().User?.Value;
+        string? arguments = BuildIcaclsGrantArguments(profilesDir, userSid);
+        if (arguments is null)
+        {
+            _logger.Warn("RTSS", "Cannot determine current user SID for RTSS Profiles ACL grant.");
+            return false;
+        }
+
         try
         {
-            _logger.Info("RTSS", $"Requesting UAC elevation via icacls for '{profilesDir}'.");
+            _logger.Info("RTSS", $"Requesting UAC elevation via icacls for '{profilesDir}' (SID={userSid}).");
             var startInfo = new ProcessStartInfo
             {
                 FileName = "icacls.exe",
-                Arguments = $"\"{profilesDir}\" /grant *S-1-5-32-545:(OI)(CI)M /T",
+                Arguments = arguments,
                 UseShellExecute = true,
                 Verb = "runas",
                 WindowStyle = ProcessWindowStyle.Hidden
@@ -393,7 +502,13 @@ public sealed class RtssService : IRtssService
                 return false;
             }
 
-            process.WaitForExit();
+            if (!process.WaitForExit(TimeSpan.FromSeconds(60)))
+            {
+                _logger.Warn("RTSS", "icacls elevation timed out.");
+                return false;
+            }
+
+            InvalidateWritePermissionCache();
             bool granted = process.ExitCode == 0 && HasProfileWritePermission();
             _logger.Info("RTSS", $"icacls finished with exitCode={process.ExitCode}, writable={granted}.");
             return granted;
@@ -402,6 +517,30 @@ public sealed class RtssService : IRtssService
         {
             _logger.Error("RTSS", "UAC permission elevation for RTSS Profiles folder failed or was cancelled.", ex);
             return false;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_hookLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_hooksModuleHandle != 0)
+            {
+                NativeLibrary.Free(_hooksModuleHandle);
+                _hooksModuleHandle = 0;
+            }
+
+            _loadProfile = null;
+            _saveProfile = null;
+            _getProfileProperty = null;
+            _setProfileProperty = null;
+            _updateProfiles = null;
         }
     }
 
@@ -443,33 +582,37 @@ public sealed class RtssService : IRtssService
             return true;
         }
 
-        if (!IsInstalled || string.IsNullOrWhiteSpace(InstallDirectory))
+        if (IsInstalled)
         {
-            _logger.Warn("RTSS", "Cannot load RTSSHooks64.dll because RTSS is not installed.");
-            return false;
+            string? installDir = _installDirectory;
+            if (!string.IsNullOrWhiteSpace(installDir))
+            {
+                string dllPath = Path.Combine(installDir, RtssHooksDllName);
+                if (!NativeLibrary.TryLoad(dllPath, out _hooksModuleHandle))
+                {
+                    _logger.Error("RTSS", $"NativeLibrary.TryLoad failed for '{dllPath}'.");
+                    return false;
+                }
+
+                if (!TryBindExport("LoadProfile", out _loadProfile) ||
+                    !TryBindExport("SaveProfile", out _saveProfile) ||
+                    !TryBindExport("GetProfileProperty", out _getProfileProperty) ||
+                    !TryBindExport("SetProfileProperty", out _setProfileProperty) ||
+                    !TryBindExport("UpdateProfiles", out _updateProfiles))
+                {
+                    _logger.Error("RTSS", $"Failed to bind one or more required exports from '{dllPath}'.");
+                    NativeLibrary.Free(_hooksModuleHandle);
+                    _hooksModuleHandle = 0;
+                    return false;
+                }
+
+                _logger.Info("RTSS", $"Loaded '{dllPath}' exports successfully.");
+                return true;
+            }
         }
 
-        string dllPath = Path.Combine(InstallDirectory, RtssHooksDllName);
-        if (!NativeLibrary.TryLoad(dllPath, out _hooksModuleHandle))
-        {
-            _logger.Error("RTSS", $"NativeLibrary.TryLoad failed for '{dllPath}'.");
-            return false;
-        }
-
-        if (!TryBindExport("LoadProfile", out _loadProfile) ||
-            !TryBindExport("SaveProfile", out _saveProfile) ||
-            !TryBindExport("GetProfileProperty", out _getProfileProperty) ||
-            !TryBindExport("SetProfileProperty", out _setProfileProperty) ||
-            !TryBindExport("UpdateProfiles", out _updateProfiles))
-        {
-            _logger.Error("RTSS", $"Failed to bind one or more required exports from '{dllPath}'.");
-            NativeLibrary.Free(_hooksModuleHandle);
-            _hooksModuleHandle = 0;
-            return false;
-        }
-
-        _logger.Info("RTSS", $"Loaded '{dllPath}' exports successfully.");
-        return true;
+        _logger.Warn("RTSS", "Cannot load RTSSHooks64.dll because RTSS is not installed.");
+        return false;
     }
 
     private bool TryBindExport<TDelegate>(string exportName, out TDelegate? boundDelegate) where TDelegate : Delegate
@@ -506,6 +649,7 @@ public sealed class RtssService : IRtssService
                 string? path = key.GetValue("InstallPath") as string ?? key.GetValue("InstallDir") as string;
                 if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
                 {
+                    _loggedNotDetected = false;
                     _logger.Info("RTSS", $"Resolved RTSS install directory from HKLM\\{keyPath}: '{path}'.");
                     return path;
                 }
@@ -518,11 +662,17 @@ public sealed class RtssService : IRtssService
 
         if (Directory.Exists(DefaultRtssPath))
         {
+            _loggedNotDetected = false;
             _logger.Info("RTSS", $"Resolved RTSS install directory from default path: '{DefaultRtssPath}'.");
             return DefaultRtssPath;
         }
 
-        _logger.Warn("RTSS", "RTSS installation directory not detected.");
+        if (!_loggedNotDetected)
+        {
+            _loggedNotDetected = true;
+            _logger.Warn("RTSS", "RTSS installation directory not detected.");
+        }
+
         return null;
     }
 

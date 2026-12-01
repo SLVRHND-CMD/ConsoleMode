@@ -1,3 +1,5 @@
+using ConsoleMode.Services.Interfaces;
+
 namespace ConsoleMode.Models;
 
 public sealed class DisplayCapabilities
@@ -7,7 +9,9 @@ public sealed class DisplayCapabilities
     public int Height { get; init; }
     public int BitsPerPel { get; init; }
     public int CurrentRefreshRateHz { get; init; }
+    public double? ExactRefreshRateHz { get; init; }
     public IReadOnlyList<int> SupportedRefreshRatesHz { get; init; } = [];
+    public IReadOnlyDictionary<int, double> ExactRefreshRatesByNominalHz { get; init; } = new Dictionary<int, double>();
 
     public int MaxRefreshRateHz => SupportedRefreshRatesHz.Count > 0
         ? SupportedRefreshRatesHz.Max()
@@ -126,5 +130,48 @@ public sealed class DisplayCapabilities
             default:
                 return null;
         }
+    }
+
+    public RtssFramerateLimit GetTargetFramerateLimit(
+        TargetFpsMode mode,
+        SyncStrategy syncStrategy,
+        int? targetRefreshRateHz)
+    {
+        int baseFps = GetTargetFps(mode);
+        if (baseFps <= 0)
+        {
+            return new RtssFramerateLimit(0, 0);
+        }
+
+        if (!targetRefreshRateHz.HasValue)
+        {
+            return new RtssFramerateLimit(baseFps, 0);
+        }
+
+        double? exactHz = null;
+        if (ExactRefreshRatesByNominalHz.TryGetValue(targetRefreshRateHz.Value, out double mappedHz) && mappedHz > 0)
+        {
+            exactHz = mappedHz;
+        }
+        else if (targetRefreshRateHz.Value == CurrentRefreshRateHz && ExactRefreshRateHz is > 0)
+        {
+            exactHz = ExactRefreshRateHz.Value;
+        }
+        else if (targetRefreshRateHz.Value is 59 or 119 or 239)
+        {
+            exactHz = (targetRefreshRateHz.Value + 1) * 1000.0 / 1001.0;
+        }
+
+        if (exactHz.HasValue)
+        {
+            int divisor = Math.Max(1, (int)Math.Round(exactHz.Value / baseFps));
+            double exactFps = exactHz.Value / divisor;
+            if (Math.Abs(exactFps - baseFps) <= 0.5)
+            {
+                return RtssFramerateLimit.FromExactFps(exactFps, denominator: 100);
+            }
+        }
+
+        return new RtssFramerateLimit(baseFps, 0);
     }
 }

@@ -72,14 +72,24 @@ internal sealed class FakeRtssService : IRtssService
     public bool LaunchResult { get; set; } = true;
 
     public Dictionary<string, int?> StoredLimits { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, RtssFramerateLimit?> StoredLimitDetails { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<(string ExeName, int Limit)> AppliedCalls { get; } = [];
+    public List<(string ExeName, RtssFramerateLimit Limit)> AppliedLimitDetails { get; } = [];
     public List<(string ExeName, int? RestoredLimit)> RestoredCalls { get; } = [];
+    public List<(string ExeName, RtssFramerateLimit? RestoredLimit)> RestoredLimitDetails { get; } = [];
 
     public bool HasProfileWritePermission() => HasWritePermission;
 
     public bool IsProtectedExecutable(string exeName) => RtssService.CheckProtectedExecutable(exeName);
 
-    public int? GetCurrentFramerateLimit(string exeName)
+    public void SetInitialLimit(string exeName, RtssFramerateLimit limit)
+    {
+        string normalized = Path.GetFileName(exeName.Trim());
+        StoredLimits[normalized] = limit.IsCapped ? limit.RoundedFps : null;
+        StoredLimitDetails[normalized] = limit;
+    }
+
+    public RtssFramerateLimit? GetCurrentFramerateLimit(string exeName)
     {
         if (string.IsNullOrWhiteSpace(exeName))
         {
@@ -87,9 +97,17 @@ internal sealed class FakeRtssService : IRtssService
         }
 
         string normalized = Path.GetFileName(exeName.Trim());
-        return StoredLimits.TryGetValue(normalized, out int? limit) && limit is > 0
-            ? limit
-            : null;
+        if (!StoredLimits.TryGetValue(normalized, out int? intLimit) || intLimit is not > 0)
+        {
+            return null;
+        }
+
+        if (StoredLimitDetails.TryGetValue(normalized, out RtssFramerateLimit? detail) && detail is { IsCapped: true })
+        {
+            return detail;
+        }
+
+        return new RtssFramerateLimit(intLimit.Value, 0);
     }
 
     public bool TryLaunchRtss()
@@ -103,7 +121,7 @@ internal sealed class FakeRtssService : IRtssService
         return true;
     }
 
-    public bool ApplyFramerateLimit(string exeName, int fpsLimit, out int? previousLimit)
+    public bool ApplyFramerateLimit(string exeName, RtssFramerateLimit targetLimit, out RtssFramerateLimit? previousLimit)
     {
         previousLimit = null;
         if (IsProtectedExecutable(exeName) || FailApply)
@@ -111,25 +129,33 @@ internal sealed class FakeRtssService : IRtssService
             return false;
         }
 
-        StoredLimits.TryGetValue(exeName, out previousLimit);
-        StoredLimits[exeName] = fpsLimit;
-        AppliedCalls.Add((exeName, fpsLimit));
+        previousLimit = GetCurrentFramerateLimit(exeName);
+        StoredLimits[exeName] = targetLimit.IsCapped ? targetLimit.RoundedFps : null;
+        StoredLimitDetails[exeName] = targetLimit;
+        AppliedCalls.Add((exeName, targetLimit.RoundedFps));
+        AppliedLimitDetails.Add((exeName, targetLimit));
         return true;
     }
 
-    public bool RestoreFramerateLimit(string exeName, int? previousLimit)
+    public bool RestoreFramerateLimit(string exeName, RtssFramerateLimit? previousLimit)
     {
         if (IsProtectedExecutable(exeName) || FailRestore)
         {
             return false;
         }
 
-        StoredLimits[exeName] = previousLimit;
-        RestoredCalls.Add((exeName, previousLimit));
+        StoredLimits[exeName] = previousLimit?.IsCapped == true ? previousLimit.RoundedFps : null;
+        StoredLimitDetails[exeName] = previousLimit;
+        RestoredCalls.Add((exeName, previousLimit?.IsCapped == true ? previousLimit.RoundedFps : null));
+        RestoredLimitDetails.Add((exeName, previousLimit));
         return true;
     }
 
     public bool RequestProfileWritePermissionElevation() => false;
+
+    public void Dispose()
+    {
+    }
 }
 
 internal sealed class FakeProcessWatcher : IProcessWatcher
@@ -184,6 +210,7 @@ internal sealed class FakeConfigStore : IConfigStore
             RefreshRateWasChanged = state.RefreshRateWasChanged,
             RtssProfileWasModified = state.RtssProfileWasModified,
             PreviousRtssFramerateLimit = state.PreviousRtssFramerateLimit,
+            PreviousRtssFramerateLimitDenom = state.PreviousRtssFramerateLimitDenom,
             SavedAtUtc = state.SavedAtUtc
         };
     }

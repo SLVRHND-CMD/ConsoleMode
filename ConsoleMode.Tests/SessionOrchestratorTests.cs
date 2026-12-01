@@ -679,4 +679,106 @@ public sealed class SessionOrchestratorTests
         watcher.PollOnce();
         Assert.Single(exited);
     }
+
+    [Fact]
+    public void Balanced40_On119HzDisplay_AppliesFractional3996Cap_AndVerifiesCleanly()
+    {
+        var display = new FakeDisplayService
+        {
+            Capabilities = new DisplayCapabilities
+            {
+                DeviceName = @"\\.\DISPLAY1",
+                Width = 3840,
+                Height = 2160,
+                BitsPerPel = 32,
+                CurrentRefreshRateHz = 119,
+                ExactRefreshRateHz = 120000.0 / 1001.0,
+                SupportedRefreshRatesHz = [59, 119]
+            }
+        };
+        var rtss = new FakeRtssService();
+        var watcher = new FakeProcessWatcher();
+        var configStore = new FakeConfigStore();
+        using var orchestrator = new SessionOrchestrator(display, rtss, watcher, new NoOpVrrProvider(), configStore);
+
+        var profile = new GameProfile
+        {
+            ExeName = "eldenring.exe",
+            DisplayName = "Elden Ring",
+            TargetFpsMode = TargetFpsMode.Balanced40,
+            SyncStrategy = SyncStrategy.FixedIntegerRefresh
+        };
+
+        Assert.True(orchestrator.ActivateProfile(profile, isManual: true));
+        Assert.Single(rtss.AppliedLimitDetails);
+        Assert.Equal(new RtssFramerateLimit(3996, 100), rtss.AppliedLimitDetails[0].Limit);
+
+        SessionVerificationResult verify = orchestrator.VerifyCurrentState();
+        Assert.True(verify.RtssLimitMatchesTarget);
+        Assert.Contains("39.96 FPS", verify.Summary);
+    }
+
+    [Fact]
+    public void Deactivate_RestoresExactPreviousFractionalRtssCapAndDenom()
+    {
+        var display = new FakeDisplayService();
+        var rtss = new FakeRtssService();
+        var originalCap = new RtssFramerateLimit(5994, 100);
+        rtss.SetInitialLimit("eldenring.exe", originalCap);
+
+        var watcher = new FakeProcessWatcher();
+        var configStore = new FakeConfigStore();
+        using var orchestrator = new SessionOrchestrator(display, rtss, watcher, new NoOpVrrProvider(), configStore);
+
+        var profile = new GameProfile
+        {
+            ExeName = "eldenring.exe",
+            DisplayName = "Elden Ring",
+            TargetFpsMode = TargetFpsMode.Balanced40,
+            SyncStrategy = SyncStrategy.FixedIntegerRefresh
+        };
+
+        Assert.True(orchestrator.ActivateProfile(profile, isManual: true));
+        Assert.Equal(5994, configStore.Recovery!.PreviousRtssFramerateLimit);
+        Assert.Equal(100, configStore.Recovery.PreviousRtssFramerateLimitDenom);
+
+        Assert.True(orchestrator.Deactivate());
+        Assert.Single(rtss.RestoredLimitDetails);
+        Assert.Equal(originalCap, rtss.RestoredLimitDetails[0].RestoredLimit);
+        Assert.Equal(originalCap, rtss.GetCurrentFramerateLimit("eldenring.exe"));
+    }
+
+    [Fact]
+    public void RecoverIfNeeded_RestoresExactPreviousFractionalRtssCapAndDenom()
+    {
+        var display = new FakeDisplayService();
+        display.SetRefreshRate(120);
+        display.SetRefreshRateCalls.Clear();
+
+        var rtss = new FakeRtssService();
+        rtss.SetInitialLimit("starfield.exe", new RtssFramerateLimit(40, 0));
+
+        var watcher = new FakeProcessWatcher();
+        var configStore = new FakeConfigStore
+        {
+            Recovery = new RecoveryState
+            {
+                OriginalRefreshRateHz = 144,
+                AppliedRefreshRateHz = 120,
+                ActiveExeName = "starfield.exe",
+                RefreshRateWasChanged = true,
+                RtssProfileWasModified = true,
+                PreviousRtssFramerateLimit = 5994,
+                PreviousRtssFramerateLimitDenom = 100
+            }
+        };
+
+        using var orchestrator = new SessionOrchestrator(display, rtss, watcher, new NoOpVrrProvider(), configStore);
+
+        Assert.True(orchestrator.RecoverIfNeeded());
+        Assert.Single(rtss.RestoredLimitDetails);
+        Assert.Equal(new RtssFramerateLimit(5994, 100), rtss.RestoredLimitDetails[0].RestoredLimit);
+        Assert.Equal(new RtssFramerateLimit(5994, 100), rtss.GetCurrentFramerateLimit("starfield.exe"));
+        Assert.Null(configStore.Recovery);
+    }
 }

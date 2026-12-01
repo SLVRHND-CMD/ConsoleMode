@@ -34,6 +34,7 @@ public sealed class SessionOrchestrator : IDisposable
     private readonly object _stateLock = new();
 
     private RecoveryState? _currentRecovery;
+    private RtssFramerateLimit? _activeTargetLimit;
     private bool _disposed;
 
     public SessionOrchestrator(
@@ -136,7 +137,13 @@ public sealed class SessionOrchestrator : IDisposable
                 !string.IsNullOrWhiteSpace(recovery.ActiveExeName) &&
                 !_rtssService.IsProtectedExecutable(recovery.ActiveExeName))
             {
-                bool rtssOk = _rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit);
+                RtssFramerateLimit? previousLimit = recovery.PreviousRtssFramerateLimit is > 0
+                    ? new RtssFramerateLimit(
+                        recovery.PreviousRtssFramerateLimit.Value,
+                        recovery.PreviousRtssFramerateLimitDenom ?? 0)
+                    : null;
+
+                bool rtssOk = _rtssService.RestoreFramerateLimit(recovery.ActiveExeName, previousLimit);
                 if (rtssOk)
                 {
                     recovery.RtssProfileWasModified = false;
@@ -152,6 +159,7 @@ public sealed class SessionOrchestrator : IDisposable
             State = SessionState.Idle;
             ActiveProfile = null;
             ActiveTargetRefreshRateHz = null;
+            _activeTargetLimit = null;
 
             if (!anyRestoreFailed)
             {
@@ -235,8 +243,8 @@ public sealed class SessionOrchestrator : IDisposable
                 goto Done;
             }
 
-            int targetFps = DisplayCapabilities.GetTargetFps(profile.TargetFpsMode);
             int? targetHz = caps.GetBestRefreshRateHz(profile.TargetFpsMode, profile.SyncStrategy);
+            RtssFramerateLimit targetLimit = caps.GetTargetFramerateLimit(profile.TargetFpsMode, profile.SyncStrategy, targetHz);
 
             var recovery = new RecoveryState
             {
@@ -250,7 +258,7 @@ public sealed class SessionOrchestrator : IDisposable
             // Persist recovery snapshot before mutating RTSS or display mode.
             _configStore.SaveRecoveryStateAtomic(recovery);
 
-            bool rtssApplied = _rtssService.ApplyFramerateLimit(profile.ExeName, targetFps, out int? previousLimit);
+            bool rtssApplied = _rtssService.ApplyFramerateLimit(profile.ExeName, targetLimit, out RtssFramerateLimit? previousLimit);
             if (!rtssApplied)
             {
                 _configStore.ClearRecoveryState();
@@ -261,7 +269,10 @@ public sealed class SessionOrchestrator : IDisposable
             }
 
             recovery.RtssProfileWasModified = true;
-            recovery.PreviousRtssFramerateLimit = previousLimit;
+            recovery.PreviousRtssFramerateLimit = previousLimit?.IsCapped == true ? previousLimit.Limit : null;
+            recovery.PreviousRtssFramerateLimitDenom = previousLimit?.IsCapped == true && previousLimit.Denominator > 1
+                ? previousLimit.Denominator
+                : null;
             _configStore.SaveRecoveryStateAtomic(recovery);
 
             if (targetHz.HasValue && targetHz.Value != caps.CurrentRefreshRateHz)
@@ -293,16 +304,18 @@ public sealed class SessionOrchestrator : IDisposable
             State = isManual ? SessionState.ActiveManual : SessionState.ActiveAuto;
             ActiveProfile = profileSnapshot;
             ActiveTargetRefreshRateHz = targetHz;
+            _activeTargetLimit = targetLimit;
+            string fpsLabel = targetLimit.FormatDisplay();
             string statusBase = targetHz.HasValue
-                ? $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
-                : $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS / VRR)";
+                ? $"Active: {profileSnapshot.DisplayName} ({fpsLabel} @ {targetHz.Value}Hz)"
+                : $"Active: {profileSnapshot.DisplayName} ({fpsLabel} / VRR)";
             LastStatusMessage = rtssRunning
                 ? statusBase
                 : $"{statusBase} (RTSS not running!)";
 
             _logger.Info(
                 "Session",
-                $"Activated {(isManual ? "Manual" : "Auto")} session for '{profileSnapshot.DisplayName}' ({profileSnapshot.ExeName}): mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}, origHz={recovery.OriginalRefreshRateHz}, rtssRunning={rtssRunning}.");
+                $"Activated {(isManual ? "Manual" : "Auto")} session for '{profileSnapshot.DisplayName}' ({profileSnapshot.ExeName}): mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={fpsLabel} ({targetLimit.Limit}/{targetLimit.Denominator}), targetHz={targetHz?.ToString() ?? "VRR"}, origHz={recovery.OriginalRefreshRateHz}, rtssRunning={rtssRunning}.");
 
             if (!rtssRunning)
             {
@@ -369,10 +382,10 @@ public sealed class SessionOrchestrator : IDisposable
                 goto Done;
             }
 
-            int targetFps = DisplayCapabilities.GetTargetFps(updatedProfile.TargetFpsMode);
             int? targetHz = caps.GetBestRefreshRateHz(updatedProfile.TargetFpsMode, updatedProfile.SyncStrategy);
+            RtssFramerateLimit targetLimit = caps.GetTargetFramerateLimit(updatedProfile.TargetFpsMode, updatedProfile.SyncStrategy, targetHz);
 
-            if (!_rtssService.ApplyFramerateLimit(updatedProfile.ExeName, targetFps, out _))
+            if (!_rtssService.ApplyFramerateLimit(updatedProfile.ExeName, targetLimit, out _))
             {
                 LastStatusMessage = "Could not update RTSS frame limit for active session.";
                 _logger.Error("Session", $"Hot-reload failed for '{updatedProfile.ExeName}': RTSS ApplyFramerateLimit returned false.");
@@ -423,17 +436,19 @@ public sealed class SessionOrchestrator : IDisposable
             GameProfile profileSnapshot = updatedProfile.Clone();
             ActiveProfile = profileSnapshot;
             ActiveTargetRefreshRateHz = targetHz;
+            _activeTargetLimit = targetLimit;
             bool rtssRunning = _rtssService.IsRunning;
+            string fpsLabel = targetLimit.FormatDisplay();
             string statusBase = targetHz.HasValue
-                ? $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS @ {targetHz.Value}Hz)"
-                : $"Active: {profileSnapshot.DisplayName} ({targetFps} FPS / VRR)";
+                ? $"Active: {profileSnapshot.DisplayName} ({fpsLabel} @ {targetHz.Value}Hz)"
+                : $"Active: {profileSnapshot.DisplayName} ({fpsLabel} / VRR)";
             LastStatusMessage = rtssRunning
                 ? statusBase
                 : $"{statusBase} (RTSS not running!)";
 
             _logger.Info(
                 "Session",
-                $"Hot-reloaded active session for '{profileSnapshot.ExeName}': mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={targetFps}, targetHz={targetHz?.ToString() ?? "VRR"}.");
+                $"Hot-reloaded active session for '{profileSnapshot.ExeName}': mode={profileSnapshot.TargetFpsMode}, sync={profileSnapshot.SyncStrategy}, targetFps={fpsLabel} ({targetLimit.Limit}/{targetLimit.Denominator}), targetHz={targetHz?.ToString() ?? "VRR"}.");
 
             result = true;
             shouldRaise = true;
@@ -477,22 +492,24 @@ public sealed class SessionOrchestrator : IDisposable
         bool rtssInstalled = _rtssService.IsInstalled;
         bool rtssRunning = _rtssService.IsRunning;
         bool rtssWritable = _rtssService.HasProfileWritePermission();
-        int? lossLessLimit = rtssInstalled ? _rtssService.GetCurrentFramerateLimit("LosslessScaling.exe") : null;
+        RtssFramerateLimit? lossLessLimit = rtssInstalled ? _rtssService.GetCurrentFramerateLimit("LosslessScaling.exe") : null;
 
         SessionState state;
         GameProfile? activeProfile;
         int? expectedHz;
+        RtssFramerateLimit? activeTargetLimit;
         lock (_stateLock)
         {
             state = State;
             activeProfile = ActiveProfile;
             expectedHz = ActiveTargetRefreshRateHz;
+            activeTargetLimit = _activeTargetLimit;
         }
 
-        int? expectedFps = activeProfile is not null
-            ? DisplayCapabilities.GetTargetFps(activeProfile.TargetFpsMode)
+        RtssFramerateLimit? expectedLimit = activeProfile is not null
+            ? activeTargetLimit ?? new RtssFramerateLimit(DisplayCapabilities.GetTargetFps(activeProfile.TargetFpsMode))
             : null;
-        int? activeLimit = activeProfile is not null && rtssInstalled
+        RtssFramerateLimit? activeLimit = activeProfile is not null && rtssInstalled
             ? _rtssService.GetCurrentFramerateLimit(activeProfile.ExeName)
             : null;
 
@@ -501,8 +518,15 @@ public sealed class SessionOrchestrator : IDisposable
                          caps.CurrentRefreshRateHz == expectedHz.Value;
 
         bool rtssMatches = state == SessionState.Idle ||
-                           !expectedFps.HasValue ||
-                           activeLimit == expectedFps.Value;
+                           expectedLimit is null ||
+                           !expectedLimit.IsCapped ||
+                           (activeLimit is not null &&
+                            activeLimit.IsCapped &&
+                            Math.Abs(activeLimit.EffectiveFps - expectedLimit.EffectiveFps) <= 0.05);
+
+        int? lossLessRounded = lossLessLimit?.IsCapped == true ? lossLessLimit.RoundedFps : null;
+        int? activeRounded = activeLimit?.IsCapped == true ? activeLimit.RoundedFps : null;
+        int? expectedRounded = expectedLimit?.IsCapped == true ? expectedLimit.RoundedFps : null;
 
         string summary;
         if (!rtssInstalled)
@@ -513,9 +537,9 @@ public sealed class SessionOrchestrator : IDisposable
         {
             summary = $"RTSS.exe is not running | Display: {caps.CurrentRefreshRateHz}Hz";
         }
-        else if (lossLessLimit is > 0)
+        else if (lossLessLimit?.IsCapped == true)
         {
-            summary = $"Warning: LosslessScaling.exe has an RTSS cap ({lossLessLimit} FPS) — frame generation may stutter";
+            summary = $"Warning: LosslessScaling.exe has an RTSS cap ({lossLessLimit.FormatDisplay()}) — frame generation may stutter";
             _logger.Warn("Verify", summary);
         }
         else if (!rtssWritable)
@@ -537,7 +561,7 @@ public sealed class SessionOrchestrator : IDisposable
 
             if (!rtssMatches)
             {
-                issues.Add($"RTSS limit readback is {activeLimit?.ToString() ?? "uncapped"} (expected {expectedFps})");
+                issues.Add($"RTSS limit readback is {activeLimit?.FormatDisplay() ?? "uncapped"} (expected {expectedLimit?.FormatDisplay() ?? "uncapped"})");
             }
 
             if (issues.Count > 0)
@@ -548,7 +572,7 @@ public sealed class SessionOrchestrator : IDisposable
             else
             {
                 string hzLabel = expectedHz.HasValue ? $"{caps.CurrentRefreshRateHz}Hz" : $"{caps.CurrentRefreshRateHz}Hz (VRR)";
-                summary = $"Verified: {activeProfile.ExeName} capped at {activeLimit} FPS @ {hzLabel} | LosslessScaling uncapped";
+                summary = $"Verified: {activeProfile.ExeName} capped at {activeLimit?.FormatDisplay() ?? "uncapped"} @ {hzLabel} | LosslessScaling uncapped";
                 _logger.Info("Verify", summary);
             }
         }
@@ -560,10 +584,10 @@ public sealed class SessionOrchestrator : IDisposable
             CurrentDisplayHz: caps.CurrentRefreshRateHz,
             ExpectedDisplayHz: expectedHz,
             DisplayHzMatchesTarget: hzMatches,
-            ActiveRtssLimitReadback: activeLimit,
-            ExpectedFpsLimit: expectedFps,
+            ActiveRtssLimitReadback: activeRounded,
+            ExpectedFpsLimit: expectedRounded,
             RtssLimitMatchesTarget: rtssMatches,
-            LosslessScalingRtssLimit: lossLessLimit,
+            LosslessScalingRtssLimit: lossLessRounded,
             Summary: summary);
     }
 
@@ -586,7 +610,13 @@ public sealed class SessionOrchestrator : IDisposable
                 !string.IsNullOrWhiteSpace(recovery.ActiveExeName) &&
                 !_rtssService.IsProtectedExecutable(recovery.ActiveExeName))
             {
-                if (_rtssService.RestoreFramerateLimit(recovery.ActiveExeName, recovery.PreviousRtssFramerateLimit))
+                RtssFramerateLimit? previousLimit = recovery.PreviousRtssFramerateLimit is > 0
+                    ? new RtssFramerateLimit(
+                        recovery.PreviousRtssFramerateLimit.Value,
+                        recovery.PreviousRtssFramerateLimitDenom ?? 0)
+                    : null;
+
+                if (_rtssService.RestoreFramerateLimit(recovery.ActiveExeName, previousLimit))
                 {
                     recovery.RtssProfileWasModified = false;
                 }
@@ -623,6 +653,7 @@ public sealed class SessionOrchestrator : IDisposable
         State = SessionState.Idle;
         ActiveProfile = null;
         ActiveTargetRefreshRateHz = null;
+        _activeTargetLimit = null;
 
         if (rtssFailed || hzFailed)
         {

@@ -13,4 +13,8 @@
     <RootNamespace>ConsoleMode</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="ConsoleMode.Tests" />
+  </ItemGroup>
+
 </Project>

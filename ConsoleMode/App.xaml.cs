@@ -29,6 +29,7 @@ public partial class App : Application
 
     private IAppLogger _logger = NullAppLogger.Instance;
     private IConfigStore? _configStore;
+    private RtssService? _rtssService;
     private ProcessWatcher? _processWatcher;
     private SessionOrchestrator? _orchestrator;
     private TrayManager? _trayManager;
@@ -69,14 +70,14 @@ public partial class App : Application
 
         _configStore = new ConfigStore(_logger);
         IDisplayService displayService = new DisplayService(_logger);
-        IRtssService rtssService = new RtssService(_logger);
+        _rtssService = new RtssService(_logger);
         IVrrProvider vrrProvider = new NoOpVrrProvider();
         IStartupService startupService = new StartupService(_logger);
         _processWatcher = new ProcessWatcher(_logger);
 
         _orchestrator = new SessionOrchestrator(
             displayService,
-            rtssService,
+            _rtssService,
             _processWatcher,
             vrrProvider,
             _configStore,
@@ -86,7 +87,7 @@ public partial class App : Application
         _orchestrator.SyncWatchedProcesses();
         _processWatcher.Start();
 
-        LogEnvironmentSnapshot(displayService, rtssService, _configStore);
+        LogEnvironmentSnapshot(displayService, _rtssService, _configStore);
 
         _trayManager = new TrayManager(
             onOpenRequested: () => SafeBeginInvoke(ShowMainWindow),
@@ -99,7 +100,7 @@ public partial class App : Application
 
         _mainWindow = new MainWindow(
             displayService,
-            rtssService,
+            _rtssService,
             _processWatcher,
             _configStore,
             startupService,
@@ -333,6 +334,7 @@ public partial class App : Application
 
         _trayManager?.Dispose();
         _orchestrator?.Dispose();
+        _rtssService?.Dispose();
         _processWatcher?.Dispose();
 
         Shutdown();
@@ -368,6 +370,7 @@ public partial class App : Application
 
         _trayManager?.Dispose();
         _orchestrator?.Dispose();
+        _rtssService?.Dispose();
         _processWatcher?.Dispose();
         if (_ownsMutex)
         {

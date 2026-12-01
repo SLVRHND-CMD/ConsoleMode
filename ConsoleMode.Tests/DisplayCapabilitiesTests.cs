@@ -1,4 +1,5 @@
 using ConsoleMode.Models;
+using ConsoleMode.Services.Interfaces;
 
 namespace ConsoleMode.Tests;
 
@@ -137,5 +138,63 @@ public sealed class DisplayCapabilitiesTests
         };
 
         Assert.Equal(120, caps.GetBestRefreshRateHz(TargetFpsMode.Cinematic30, SyncStrategy.FixedIntegerRefresh));
+    }
+
+    [Fact]
+    public void GetTargetFramerateLimit_At120HzAnd60Hz_ReturnsIntegerCaps()
+    {
+        var caps = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 120,
+            SupportedRefreshRatesHz = [60, 120]
+        };
+
+        Assert.Equal(new RtssFramerateLimit(40, 0), caps.GetTargetFramerateLimit(TargetFpsMode.Balanced40, SyncStrategy.FixedIntegerRefresh, 120));
+        Assert.Equal(new RtssFramerateLimit(30, 0), caps.GetTargetFramerateLimit(TargetFpsMode.Cinematic30, SyncStrategy.FixedIntegerRefresh, 60));
+    }
+
+    [Fact]
+    public void GetTargetFramerateLimit_At119HzAnd59Hz_ReturnsFractionalCaps()
+    {
+        var caps = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 119,
+            SupportedRefreshRatesHz = [59, 119]
+        };
+
+        Assert.Equal(new RtssFramerateLimit(3996, 100), caps.GetTargetFramerateLimit(TargetFpsMode.Balanced40, SyncStrategy.FixedIntegerRefresh, 119));
+        Assert.Equal(new RtssFramerateLimit(3996, 100), caps.GetTargetFramerateLimit(TargetFpsMode.Lsfg3xCompanion, SyncStrategy.FixedIntegerRefresh, 119));
+        Assert.Equal(new RtssFramerateLimit(2997, 100), caps.GetTargetFramerateLimit(TargetFpsMode.Cinematic30, SyncStrategy.FixedIntegerRefresh, 59));
+    }
+
+    [Fact]
+    public void GetTargetFramerateLimit_WithExactRational11988HzNominal120_ReturnsFractional3996Cap()
+    {
+        var caps = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 120,
+            ExactRefreshRateHz = 120000.0 / 1001.0,
+            SupportedRefreshRatesHz = [60, 120],
+            ExactRefreshRatesByNominalHz = new Dictionary<int, double>
+            {
+                [120] = 120000.0 / 1001.0
+            }
+        };
+
+        RtssFramerateLimit limit = caps.GetTargetFramerateLimit(TargetFpsMode.Balanced40, SyncStrategy.FixedIntegerRefresh, 120);
+        Assert.Equal(new RtssFramerateLimit(3996, 100), limit);
+    }
+
+    [Fact]
+    public void GetTargetFramerateLimit_UnderVrr_ReturnsIntegerCap()
+    {
+        var caps = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 119,
+            SupportedRefreshRatesHz = [59, 119, 144]
+        };
+
+        RtssFramerateLimit limit = caps.GetTargetFramerateLimit(TargetFpsMode.Balanced40, SyncStrategy.Vrr, null);
+        Assert.Equal(new RtssFramerateLimit(40, 0), limit);
     }
 }

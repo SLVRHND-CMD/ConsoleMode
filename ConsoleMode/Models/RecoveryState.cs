@@ -8,5 +8,6 @@ public sealed class RecoveryState
     public bool RefreshRateWasChanged { get; set; }
     public bool RtssProfileWasModified { get; set; }
     public int? PreviousRtssFramerateLimit { get; set; }
+    public int? PreviousRtssFramerateLimitDenom { get; set; }
     public DateTime SavedAtUtc { get; set; } = DateTime.UtcNow;
 }
