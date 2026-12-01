@@ -1,3 +1,4 @@
+using System.IO;
 using ConsoleMode.Services.Interfaces;
 using Microsoft.Win32;
 
@@ -7,6 +8,7 @@ public sealed class StartupService : IStartupService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string AppValueName = "ConsoleMode";
+    internal const string TrayArgument = "--tray";
 
     private readonly IAppLogger _logger;
 
@@ -15,13 +17,61 @@ public sealed class StartupService : IStartupService
         _logger = logger ?? NullAppLogger.Instance;
     }
 
+    internal static string BuildStartupCommand(string processPath) => $"\"{processPath}\" {TrayArgument}";
+
+    internal static bool MatchesProcessPath(string? registryValue, string? currentProcessPath)
+    {
+        if (string.IsNullOrWhiteSpace(registryValue) || string.IsNullOrWhiteSpace(currentProcessPath))
+        {
+            return false;
+        }
+
+        string trimmed = registryValue.Trim();
+        string registeredExe;
+        if (trimmed.StartsWith('"'))
+        {
+            int closingQuote = trimmed.IndexOf('"', 1);
+            if (closingQuote <= 1)
+            {
+                return false;
+            }
+
+            registeredExe = trimmed[1..closingQuote];
+        }
+        else
+        {
+            int firstSpace = trimmed.IndexOf(' ');
+            registeredExe = firstSpace > 0 ? trimmed[..firstSpace] : trimmed;
+        }
+
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(registeredExe),
+                Path.GetFullPath(currentProcessPath.Trim()),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return string.Equals(registeredExe, currentProcessPath.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public bool IsStartWithWindowsEnabled()
     {
         try
         {
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             string? value = key?.GetValue(AppValueName) as string;
-            return !string.IsNullOrWhiteSpace(value);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+
+            string? processPath = Environment.ProcessPath;
+            return string.IsNullOrWhiteSpace(processPath)
+                ? true
+                : MatchesProcessPath(value, processPath);
         }
         catch (Exception ex)
         {
@@ -50,7 +100,7 @@ public sealed class StartupService : IStartupService
                     return false;
                 }
 
-                string command = $"\"{processPath}\"";
+                string command = BuildStartupCommand(processPath);
                 key.SetValue(AppValueName, command, RegistryValueKind.String);
                 _logger.Info("Startup", $"Enabled Start with Windows: {command}");
                 return true;

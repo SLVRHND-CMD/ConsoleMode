@@ -76,10 +76,24 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                                    <TextBlock Text="{Binding DisplayName}"
-                                               FontWeight="SemiBold"
-                                               Foreground="{StaticResource TextPrimaryBrush}"
-                                               TextTrimming="CharacterEllipsis" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Grid.Column="0"
+                                                 Width="7"
+                                                 Height="7"
+                                                 Fill="{StaticResource SuccessBrush}"
+                                                 Visibility="{Binding ActiveBadgeVisibility}"
+                                                 VerticalAlignment="Center"
+                                                 Margin="0,0,6,0" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding DisplayName}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
                                     <TextBlock Text="{Binding ExeName}"
                                                FontSize="11"
                                                Foreground="{StaticResource TextMutedBrush}"
@@ -219,202 +233,216 @@
                 </Grid>
             </Border>
 
-            <!-- Empty State -->
-            <Border x:Name="EmptyStatePanel"
-                    Grid.Row="1"
-                    Style="{StaticResource CardBorderStyle}"
-                    VerticalAlignment="Center"
-                    HorizontalAlignment="Center"
-                    MaxWidth="440"
-                    Padding="28">
-                <StackPanel HorizontalAlignment="Center">
-                    <TextBlock Text="No Game Selected"
-                               FontSize="18"
-                               FontWeight="SemiBold"
-                               HorizontalAlignment="Center"
-                               Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="Add a game from the left sidebar to configure a smooth 40 FPS, Lossless Scaling 3x, or 30 FPS profile."
-                               Style="{StaticResource MutedCaptionStyle}"
-                               TextAlignment="Center"
-                               Margin="0,8,0,16" />
-                    <Button Content="+ Add Your First Game"
-                            Style="{StaticResource PrimaryButtonStyle}"
-                            HorizontalAlignment="Center"
-                            Click="AddGameButton_Click" />
-                </StackPanel>
-            </Border>
-
-            <!-- Profile Settings ScrollViewer -->
-            <ScrollViewer x:Name="ProfileSettingsScroll"
-                          Grid.Row="1"
-                          VerticalScrollBarVisibility="Auto"
-                          Visibility="Collapsed">
+            <!-- Main Settings ScrollViewer (Empty State / Per-Game + Global App Settings) -->
+            <ScrollViewer Grid.Row="1"
+                          VerticalScrollBarVisibility="Auto">
                 <StackPanel Margin="0,0,4,0">
 
-                    <!-- Game Header & Quick Activate -->
-                    <Border Style="{StaticResource CardBorderStyle}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
-                                <TextBlock x:Name="SelectedGameTitle"
-                                           Text="Game Title"
-                                           FontSize="19"
-                                           FontWeight="Bold"
-                                           Foreground="{StaticResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="SelectedGameExeText"
-                                           Text="game.exe"
+                    <!-- Empty State -->
+                    <Border x:Name="EmptyStatePanel"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="28"
+                            Margin="0,0,0,12">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="No Game Selected"
+                                       FontSize="18"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center"
+                                       Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock Text="Add a game from the left sidebar to configure a smooth 40 FPS, Lossless Scaling 3x, or 30 FPS profile."
+                                       Style="{StaticResource MutedCaptionStyle}"
+                                       TextAlignment="Center"
+                                       MaxWidth="420"
+                                       Margin="0,8,0,16" />
+                            <Button Content="+ Add Your First Game"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    HorizontalAlignment="Center"
+                                    Click="AddGameButton_Click" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Per-Game Profile Settings -->
+                    <StackPanel x:Name="SelectedProfilePanel" Visibility="Collapsed">
+
+                        <!-- Game Header & Quick Activate -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock x:Name="SelectedGameTitle"
+                                               Text="Game Title"
+                                               FontSize="19"
+                                               FontWeight="Bold"
+                                               Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <TextBlock x:Name="SelectedGameExeText"
+                                               Text="game.exe"
+                                               FontSize="12"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button x:Name="QuickActivateButton"
+                                        Grid.Column="1"
+                                        Content="Quick Activate"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        MinWidth="165"
+                                        Padding="16,10"
+                                        Click="QuickActivateButton_Click" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Target Frame Rate Mode -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Target Frame Rate" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock Text="Pick the frame pacing preset for this game. 40 FPS modes unlock automatically on 120Hz+ displays."
+                                           Style="{StaticResource MutedCaptionStyle}"
+                                           Margin="0,0,0,6" />
+
+                                <RadioButton x:Name="ModeBalanced40Radio"
+                                             GroupName="TargetModeGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             ToolTipService.ShowOnDisabled="True"
+                                             ToolTip="Requires a 120Hz+ mode for Fixed refresh, or 119Hz+ max display under VRR."
+                                             Checked="TargetModeRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Balanced 40 FPS" FontWeight="SemiBold" />
+                                        <TextBlock Text="Halfway smoothness between 30 and 60 FPS (25.00 ms frame pacing at 120Hz)."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
+
+                                <RadioButton x:Name="ModeLsfg3xRadio"
+                                             GroupName="TargetModeGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             ToolTipService.ShowOnDisabled="True"
+                                             ToolTip="Requires a 120Hz+ (or 119Hz) display mode so 40 FPS x 3 = 120 FPS aligns cleanly."
+                                             Checked="TargetModeRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Lossless Scaling 3x (40 → 120 FPS)" FontWeight="SemiBold" />
+                                        <TextBlock Text="Locks your game to 40 FPS and your monitor to 120Hz for clean 3x frame generation."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
+
+                                <RadioButton x:Name="ModeCinematic30Radio"
+                                             GroupName="TargetModeGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             ToolTipService.ShowOnDisabled="True"
+                                             ToolTip="Requires a 60Hz+ (or 59Hz/120Hz) display mode."
+                                             Checked="TargetModeRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Cinematic 30 FPS" FontWeight="SemiBold" />
+                                        <TextBlock Text="Console-style 30 FPS cap (33.33 ms frame pacing at 60Hz or 120Hz)."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
+
+                                <RadioButton x:Name="ModeOffRadio"
+                                             GroupName="TargetModeGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             Checked="TargetModeRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Off" FontWeight="SemiBold" />
+                                        <TextBlock Text="Disable frame capping and refresh-rate switching for this game."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Inline LSFG 3x Setup Hint -->
+                        <Border x:Name="LsfgHintCard"
+                                Background="#162238"
+                                BorderBrush="#2563EB"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="14"
+                                Margin="0,0,0,12"
+                                Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="Lossless Scaling 3x Setup Hint"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#93C5FD" />
+                                <TextBlock Text="1. In Lossless Scaling, choose LSFG 3.0 with Mode set to Fixed (x3) for 40 → 120 FPS output."
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,5,0,2" />
+                                <TextBlock Text="2. ConsoleMode automatically locks your display to 120Hz and excludes LosslessScaling.exe so generated frames are never capped."
                                            FontSize="12"
                                            Foreground="{StaticResource TextSecondaryBrush}"
-                                           Margin="0,2,0,0" />
+                                           TextWrapping="Wrap" />
                             </StackPanel>
-                            <Button x:Name="QuickActivateButton"
-                                    Grid.Column="1"
-                                    Content="Quick Activate"
-                                    Style="{StaticResource PrimaryButtonStyle}"
-                                    MinWidth="165"
-                                    Padding="16,10"
-                                    Click="QuickActivateButton_Click" />
-                        </Grid>
-                    </Border>
+                        </Border>
 
-                    <!-- Target Frame Rate Mode -->
+                        <!-- Sync Strategy -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Display Sync Method" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock Text="Choose whether ConsoleMode switches your monitor refresh rate or keeps VRR active."
+                                           Style="{StaticResource MutedCaptionStyle}"
+                                           Margin="0,0,0,6" />
+
+                                <RadioButton x:Name="SyncFixedRadio"
+                                             GroupName="SyncStrategyGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             Checked="SyncStrategyRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Fixed Refresh Rate (Recommended for 40 / 30 FPS)" FontWeight="SemiBold" />
+                                        <TextBlock Text="Uses 120Hz for 40 FPS, and keeps 120Hz (or 60Hz) for 30 FPS so every frame matches evenly."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
+
+                                <RadioButton x:Name="SyncVrrRadio"
+                                             GroupName="SyncStrategyGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             Checked="SyncStrategyRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Variable Refresh Rate (G-Sync / FreeSync)" FontWeight="SemiBold" />
+                                        <TextBlock Text="Keeps your monitor's current refresh rate. Requires G-Sync / FreeSync enabled in your GPU driver and monitor (LSFG 3x still locks 120Hz for 3x pacing)."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Per-Game Automation -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Profile Automation" Style="{StaticResource SectionTitleStyle}" />
+                                <CheckBox x:Name="AutoApplyCheckBox"
+                                          Style="{StaticResource ToggleSwitchStyle}"
+                                          Checked="ProfileAutomationCheckBox_Changed"
+                                          Unchecked="ProfileAutomationCheckBox_Changed">
+                                    <StackPanel>
+                                        <TextBlock Text="Auto-apply when game launches" FontWeight="SemiBold" />
+                                        <TextBlock Text="Automatically activates this profile when the game starts and restores desktop Hz 3 seconds after exit."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </CheckBox>
+                            </StackPanel>
+                        </Border>
+
+                    </StackPanel>
+
+                    <!-- Global App Settings (Always Accessible) -->
                     <Border Style="{StaticResource CardBorderStyle}">
                         <StackPanel>
-                            <TextBlock Text="Target Frame Rate" Style="{StaticResource SectionTitleStyle}" />
-                            <TextBlock Text="Pick the frame pacing preset for this game. 40 FPS modes unlock automatically on 120Hz+ displays."
-                                       Style="{StaticResource MutedCaptionStyle}"
-                                       Margin="0,0,0,6" />
-
-                            <RadioButton x:Name="ModeBalanced40Radio"
-                                         GroupName="TargetModeGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="TargetModeRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Balanced 40 FPS" FontWeight="SemiBold" />
-                                    <TextBlock Text="Halfway smoothness between 30 and 60 FPS (25.00 ms frame pacing at 120Hz)."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-
-                            <RadioButton x:Name="ModeLsfg3xRadio"
-                                         GroupName="TargetModeGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="TargetModeRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Lossless Scaling 3x (40 → 120 FPS)" FontWeight="SemiBold" />
-                                    <TextBlock Text="Locks your game to 40 FPS and your monitor to 120Hz for clean 3x frame generation."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-
-                            <RadioButton x:Name="ModeCinematic30Radio"
-                                         GroupName="TargetModeGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="TargetModeRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Cinematic 30 FPS" FontWeight="SemiBold" />
-                                    <TextBlock Text="Console-style 30 FPS cap (33.33 ms frame pacing at 60Hz or 120Hz)."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-
-                            <RadioButton x:Name="ModeOffRadio"
-                                         GroupName="TargetModeGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="TargetModeRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Off" FontWeight="SemiBold" />
-                                    <TextBlock Text="Disable frame capping and refresh-rate switching for this game."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Inline LSFG 3x Setup Hint -->
-                    <Border x:Name="LsfgHintCard"
-                            Background="#162238"
-                            BorderBrush="#2563EB"
-                            BorderThickness="1"
-                            CornerRadius="10"
-                            Padding="14"
-                            Margin="0,0,0,12"
-                            Visibility="Collapsed">
-                        <StackPanel>
-                            <TextBlock Text="Lossless Scaling 3x Setup Hint"
-                                       FontSize="13.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="#93C5FD" />
-                            <TextBlock Text="1. In Lossless Scaling, choose LSFG 3.0 with Mode set to Fixed (x3) for 40 → 120 FPS output."
-                                       FontSize="12"
-                                       Foreground="{StaticResource TextPrimaryBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,5,0,2" />
-                            <TextBlock Text="2. ConsoleMode automatically locks your display to 120Hz and excludes LosslessScaling.exe so generated frames are never capped."
-                                       FontSize="12"
-                                       Foreground="{StaticResource TextSecondaryBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Sync Strategy -->
-                    <Border Style="{StaticResource CardBorderStyle}">
-                        <StackPanel>
-                            <TextBlock Text="Display Sync Method" Style="{StaticResource SectionTitleStyle}" />
-                            <TextBlock Text="Choose whether ConsoleMode switches your monitor refresh rate or keeps VRR active."
-                                       Style="{StaticResource MutedCaptionStyle}"
-                                       Margin="0,0,0,6" />
-
-                            <RadioButton x:Name="SyncFixedRadio"
-                                         GroupName="SyncStrategyGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="SyncStrategyRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Fixed Refresh Rate (Recommended for 40 / 30 FPS)" FontWeight="SemiBold" />
-                                    <TextBlock Text="Uses 120Hz for 40 FPS, and keeps 120Hz (or 60Hz) for 30 FPS so every frame matches evenly."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-
-                            <RadioButton x:Name="SyncVrrRadio"
-                                         GroupName="SyncStrategyGroup"
-                                         Style="{StaticResource ModeOptionRadioStyle}"
-                                         Checked="SyncStrategyRadio_Checked">
-                                <StackPanel>
-                                    <TextBlock Text="Variable Refresh Rate (G-Sync / FreeSync)" FontWeight="SemiBold" />
-                                    <TextBlock Text="Keeps your monitor's current refresh rate (LSFG 3x still locks 120Hz for 3x pacing)."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}" />
-                                </StackPanel>
-                            </RadioButton>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Automation & Safety -->
-                    <Border Style="{StaticResource CardBorderStyle}">
-                        <StackPanel>
-                            <TextBlock Text="Automation &amp; Safety" Style="{StaticResource SectionTitleStyle}" />
-
-                            <CheckBox x:Name="AutoApplyCheckBox"
-                                      Style="{StaticResource ToggleSwitchStyle}"
-                                      Checked="ProfileAutomationCheckBox_Changed"
-                                      Unchecked="ProfileAutomationCheckBox_Changed">
-                                <StackPanel>
-                                    <TextBlock Text="Auto-apply when game launches" FontWeight="SemiBold" />
-                                    <TextBlock Text="Automatically activates this profile when the game starts and restores desktop Hz 3 seconds after exit."
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource TextSecondaryBrush}"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                            </CheckBox>
+                            <TextBlock Text="App Settings (Global)" Style="{StaticResource SectionTitleStyle}" />
 
                             <CheckBox x:Name="RestoreOnExitCheckBox"
                                       Style="{StaticResource ToggleSwitchStyle}"
@@ -435,7 +463,7 @@
                                       Unchecked="StartWithWindowsCheckBox_Changed">
                                 <StackPanel>
                                     <TextBlock Text="Start automatically with Windows" FontWeight="SemiBold" />
-                                    <TextBlock Text="Registers ConsoleMode in your Windows startup apps so auto-apply works from boot."
+                                    <TextBlock Text="Registers ConsoleMode in your Windows startup apps (minimized to tray) so auto-apply works from boot."
                                                FontSize="11.5"
                                                Foreground="{StaticResource TextSecondaryBrush}"
                                                TextWrapping="Wrap" />
@@ -448,7 +476,7 @@
                                       Unchecked="GlobalSettingsCheckBox_Changed">
                                 <StackPanel>
                                     <TextBlock Text="Start minimized in system tray" FontWeight="SemiBold" />
-                                    <TextBlock Text="Launches quietly in the notification area on startup."
+                                    <TextBlock Text="Launches quietly in the notification area on manual startup."
                                                FontSize="11.5"
                                                Foreground="{StaticResource TextSecondaryBrush}"
                                                TextWrapping="Wrap" />
@@ -513,7 +541,8 @@
                                    Margin="0,0,10,0" />
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal">
-                            <Button Content="Verify"
+                            <Button x:Name="VerifyButton"
+                                    Content="Verify"
                                     Style="{StaticResource BaseButtonStyle}"
                                     Padding="10,5"
                                     FontSize="11.5"

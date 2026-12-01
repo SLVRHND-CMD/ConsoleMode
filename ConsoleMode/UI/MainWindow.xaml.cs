@@ -5,6 +5,7 @@ using System.Windows.Threading;
 using ConsoleMode.Models;
 using ConsoleMode.Services;
 using ConsoleMode.Services.Interfaces;
+using Microsoft.Win32;
 using Application = System.Windows.Application;
 using Brush = System.Windows.Media.Brush;
 using MessageBox = System.Windows.MessageBox;
@@ -26,11 +27,16 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ProfileListItem> _profileItems = [];
     private readonly DispatcherTimer _countdownTimer;
     private readonly DispatcherTimer _postActivationVerifyTimer;
+    private readonly DispatcherTimer _displayChangedDebounceTimer;
     private readonly Queue<string> _uiLogLines = new();
 
     private AppConfig _config;
     private DisplayCapabilities _displayCapabilities;
     private bool _isLoadingUi;
+    private bool _isBusy;
+    private bool _isClosed;
+    private bool _isRefreshingEnvironment;
+    private bool _pendingEnvironmentRefresh;
     private bool _allowClose;
     private int _countdownSecondsRemaining;
     private GameProfile? _countdownProfile;
@@ -69,13 +75,22 @@ public partial class MainWindow : Window
         };
         _postActivationVerifyTimer.Tick += PostActivationVerifyTimer_Tick;
 
+        _displayChangedDebounceTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(400)
+        };
+        _displayChangedDebounceTimer.Tick += DisplayChangedDebounceTimer_Tick;
+
         InitializeComponent();
 
         ProfilesListBox.ItemsSource = _profileItems;
+        LoadInitialLogEntries();
+
         _orchestrator.StateChanged += Orchestrator_StateChanged;
         _logger.EntryLogged += Logger_EntryLogged;
+        SystemEvents.DisplaySettingsChanged += SystemEvents_DisplaySettingsChanged;
 
-        LoadInitialLogEntries();
+        LoadGlobalSettingsIntoUi();
         RefreshSidebarAndEnvironment();
         LoadProfilesIntoList();
         RefreshSessionBanner();
@@ -104,13 +119,18 @@ public partial class MainWindow : Window
 
     private void Logger_EntryLogged(object? sender, LogEntry entry)
     {
-        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        if (_isClosed || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
         {
             return;
         }
 
         Dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed)
+            {
+                return;
+            }
+
             _uiLogLines.Enqueue(entry.FormattedLine);
             while (_uiLogLines.Count > MaxUiLogLines)
             {
@@ -125,9 +145,38 @@ public partial class MainWindow : Window
         });
     }
 
+    private void LoadGlobalSettingsIntoUi()
+    {
+        _isLoadingUi = true;
+        try
+        {
+            RestoreOnExitCheckBox.IsChecked = _config.Global.RestoreRefreshRateOnExit;
+            StartWithWindowsCheckBox.IsChecked = _startupService.IsStartWithWindowsEnabled();
+            StartMinimizedCheckBox.IsChecked = _config.Global.StartMinimizedToTray;
+            TrayNotificationsCheckBox.IsChecked = _config.Global.ShowTrayNotifications;
+        }
+        finally
+        {
+            _isLoadingUi = false;
+        }
+    }
+
     private void RefreshSidebarAndEnvironment()
     {
-        _displayCapabilities = _displayService.GetPrimaryDisplayCapabilities();
+        DisplayCapabilities caps = _displayService.GetPrimaryDisplayCapabilities();
+        bool isInstalled = _rtssService.IsInstalled;
+        bool isRunning = isInstalled && _rtssService.IsRunning;
+        bool hasWritePerm = isInstalled && _rtssService.HasProfileWritePermission();
+        ApplyEnvironmentSnapshotToUi(caps, isInstalled, isRunning, hasWritePerm);
+    }
+
+    private void ApplyEnvironmentSnapshotToUi(
+        DisplayCapabilities caps,
+        bool isInstalled,
+        bool isRunning,
+        bool hasWritePerm)
+    {
+        _displayCapabilities = caps;
         MonitorSummaryText.Text =
             $"Display: {_displayCapabilities.Width}x{_displayCapabilities.Height} • {_displayCapabilities.CurrentRefreshRateHz}Hz";
 
@@ -146,10 +195,6 @@ public partial class MainWindow : Window
             MonitorCapabilityText.Text =
                 $"Max {_displayCapabilities.MaxRefreshRateHz}Hz detected — Cinematic 30 FPS available (120Hz+ required for 40 FPS).";
         }
-
-        bool isInstalled = _rtssService.IsInstalled;
-        bool isRunning = isInstalled && _rtssService.IsRunning;
-        bool hasWritePerm = isInstalled && _rtssService.HasProfileWritePermission();
 
         if (!isInstalled)
         {
@@ -191,6 +236,96 @@ public partial class MainWindow : Window
             LaunchRtssButton.Visibility = Visibility.Collapsed;
             FixRtssPermissionsButton.Visibility = Visibility.Collapsed;
         }
+
+        if (ProfilesListBox.SelectedItem is ProfileListItem selected)
+        {
+            UpdateModeAvailability(selected.Profile.SyncStrategy);
+        }
+    }
+
+    private void RefreshVerificationStatus()
+    {
+        SessionVerificationResult verification = _orchestrator.VerifyCurrentState();
+        ApplyVerificationToUi(verification);
+    }
+
+    private void ApplyVerificationToUi(SessionVerificationResult verification)
+    {
+        VerifySummaryText.Text = verification.Summary;
+
+        bool hasIssue = !verification.RtssInstalled ||
+                        !verification.RtssRunning ||
+                        !verification.RtssWritable ||
+                        verification.LosslessScalingRtssLimit is > 0 ||
+                        !verification.DisplayHzMatchesTarget ||
+                        !verification.RtssLimitMatchesTarget;
+
+        if (hasIssue)
+        {
+            VerifyStatusDot.Fill = (Brush)FindResource("WarningBrush");
+        }
+        else if (_orchestrator.State != SessionState.Idle)
+        {
+            VerifyStatusDot.Fill = (Brush)FindResource("SuccessBrush");
+        }
+        else
+        {
+            VerifyStatusDot.Fill = (Brush)FindResource("AccentBrush");
+        }
+    }
+
+    private async Task RefreshEnvironmentAndVerificationAsync()
+    {
+        if (_isClosed)
+        {
+            return;
+        }
+
+        if (_isRefreshingEnvironment)
+        {
+            _pendingEnvironmentRefresh = true;
+            return;
+        }
+
+        _isRefreshingEnvironment = true;
+        try
+        {
+            do
+            {
+                _pendingEnvironmentRefresh = false;
+
+                var snapshot = await Task.Run(() =>
+                {
+                    DisplayCapabilities caps = _displayService.GetPrimaryDisplayCapabilities();
+                    bool isInstalled = _rtssService.IsInstalled;
+                    bool isRunning = isInstalled && _rtssService.IsRunning;
+                    bool hasWritePerm = isInstalled && _rtssService.HasProfileWritePermission();
+                    SessionVerificationResult verification = _orchestrator.VerifyCurrentState();
+                    return (caps, isInstalled, isRunning, hasWritePerm, verification);
+                });
+
+                if (_isClosed)
+                {
+                    return;
+                }
+
+                ApplyEnvironmentSnapshotToUi(
+                    snapshot.caps,
+                    snapshot.isInstalled,
+                    snapshot.isRunning,
+                    snapshot.hasWritePerm);
+                ApplyVerificationToUi(snapshot.verification);
+            }
+            while (_pendingEnvironmentRefresh && !_isClosed);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("UI", "Failed to refresh environment and verification status.", ex);
+        }
+        finally
+        {
+            _isRefreshingEnvironment = false;
+        }
     }
 
     private void LoadProfilesIntoList(string? selectId = null)
@@ -200,6 +335,8 @@ public partial class MainWindow : Window
         {
             _profileItems.Add(new ProfileListItem(profile));
         }
+
+        RefreshActiveProfileIndicators();
 
         if (_profileItems.Count == 0)
         {
@@ -214,6 +351,18 @@ public partial class MainWindow : Window
         ProfilesListBox.SelectedItem = target ?? _profileItems[0];
     }
 
+    private void RefreshActiveProfileIndicators()
+    {
+        string? activeProfileId = _orchestrator.State != SessionState.Idle
+            ? _orchestrator.ActiveProfile?.Id
+            : null;
+
+        foreach (ProfileListItem item in _profileItems)
+        {
+            item.IsActiveSession = activeProfileId is not null && item.Profile.Id == activeProfileId;
+        }
+    }
+
     private void ProfilesListBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         CancelCountdown();
@@ -223,17 +372,17 @@ public partial class MainWindow : Window
 
     private void ShowSelectedProfile(GameProfile? profile)
     {
-        RemoveGameButton.IsEnabled = profile is not null;
+        RemoveGameButton.IsEnabled = !_isBusy && profile is not null;
 
         if (profile is null)
         {
             EmptyStatePanel.Visibility = Visibility.Visible;
-            ProfileSettingsScroll.Visibility = Visibility.Collapsed;
+            SelectedProfilePanel.Visibility = Visibility.Collapsed;
             return;
         }
 
         EmptyStatePanel.Visibility = Visibility.Collapsed;
-        ProfileSettingsScroll.Visibility = Visibility.Visible;
+        SelectedProfilePanel.Visibility = Visibility.Visible;
 
         _isLoadingUi = true;
         try
@@ -256,10 +405,6 @@ public partial class MainWindow : Window
                 : Visibility.Collapsed;
 
             AutoApplyCheckBox.IsChecked = profile.AutoApply;
-            RestoreOnExitCheckBox.IsChecked = _config.Global.RestoreRefreshRateOnExit;
-            StartWithWindowsCheckBox.IsChecked = _startupService.IsStartWithWindowsEnabled();
-            StartMinimizedCheckBox.IsChecked = _config.Global.StartMinimizedToTray;
-            TrayNotificationsCheckBox.IsChecked = _config.Global.ShowTrayNotifications;
         }
         finally
         {
@@ -276,8 +421,60 @@ public partial class MainWindow : Window
         ModeCinematic30Radio.IsEnabled = _displayCapabilities.IsModeSupported(TargetFpsMode.Cinematic30, syncStrategy);
     }
 
+    private void SetBusyState(bool busy, string? statusMessage = null)
+    {
+        _isBusy = busy;
+        ProfilesListBox.IsEnabled = !busy;
+        SelectedProfilePanel.IsEnabled = !busy;
+        RemoveGameButton.IsEnabled = !busy && ProfilesListBox.SelectedItem is not null;
+        VerifyButton.IsEnabled = !busy;
+        LaunchRtssButton.IsEnabled = !busy;
+        FixRtssPermissionsButton.IsEnabled = !busy;
+        DeactivateBannerButton.IsEnabled = !busy;
+
+        if (busy && !string.IsNullOrWhiteSpace(statusMessage))
+        {
+            SessionStatusMessageText.Text = statusMessage;
+        }
+
+        if (!busy)
+        {
+            UpdateQuickActivateButtonState();
+        }
+    }
+
+    private async Task<T> RunBusyAsync<T>(string statusMessage, Func<Task<T>> work)
+    {
+        SetBusyState(true, statusMessage);
+        try
+        {
+            return await work();
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("UI", $"Async UI action failed ({statusMessage}).", ex);
+            return default!;
+        }
+        finally
+        {
+            if (!_isClosed)
+            {
+                SetBusyState(false);
+                RefreshSessionBanner();
+            }
+        }
+    }
+
+    private Task<T> RunBusyAsync<T>(string statusMessage, Func<T> work) =>
+        RunBusyAsync(statusMessage, () => Task.Run(work));
+
     private void AddGameButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy)
+        {
+            return;
+        }
+
         var dialog = new AddGameDialog(_processWatcher, _rtssService)
         {
             Owner = this
@@ -321,9 +518,21 @@ public partial class MainWindow : Window
         LoadProfilesIntoList(newProfile.Id);
     }
 
-    private void RemoveGameButton_Click(object sender, RoutedEventArgs e)
+    private async void RemoveGameButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ProfilesListBox.SelectedItem is not ProfileListItem selected)
+        if (_isBusy || ProfilesListBox.SelectedItem is not ProfileListItem selected)
+        {
+            return;
+        }
+
+        MessageBoxResult confirm = MessageBox.Show(
+            this,
+            $"Remove profile for '{selected.DisplayName}' ({selected.ExeName})?",
+            "Remove Game Profile",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes)
         {
             return;
         }
@@ -331,7 +540,11 @@ public partial class MainWindow : Window
         CancelCountdown();
         if (_orchestrator.ActiveProfile?.Id == selected.Profile.Id)
         {
-            _orchestrator.Deactivate();
+            await RunBusyAsync("Deactivating profile...", () => _orchestrator.Deactivate());
+            if (_isClosed)
+            {
+                return;
+            }
         }
 
         _logger.Info("UI", $"Removed game profile '{selected.DisplayName}' ({selected.ExeName}).");
@@ -340,9 +553,9 @@ public partial class MainWindow : Window
         LoadProfilesIntoList();
     }
 
-    private void TargetModeRadio_Checked(object sender, RoutedEventArgs e)
+    private async void TargetModeRadio_Checked(object sender, RoutedEventArgs e)
     {
-        if (_isLoadingUi || ProfilesListBox.SelectedItem is not ProfileListItem selected)
+        if (_isLoadingUi || _isBusy || ProfilesListBox.SelectedItem is not ProfileListItem selected)
         {
             return;
         }
@@ -369,13 +582,18 @@ public partial class MainWindow : Window
             : Visibility.Collapsed;
 
         SaveConfigAndSyncWatcher();
-        _orchestrator.ReapplyIfActive(selected.Profile);
         UpdateQuickActivateButtonState();
+
+        if (_orchestrator.ActiveProfile?.Id == selected.Profile.Id)
+        {
+            GameProfile snapshot = selected.Profile.Clone();
+            await RunBusyAsync("Updating active session...", () => _orchestrator.ReapplyIfActive(snapshot));
+        }
     }
 
-    private void SyncStrategyRadio_Checked(object sender, RoutedEventArgs e)
+    private async void SyncStrategyRadio_Checked(object sender, RoutedEventArgs e)
     {
-        if (_isLoadingUi || ProfilesListBox.SelectedItem is not ProfileListItem selected)
+        if (_isLoadingUi || _isBusy || ProfilesListBox.SelectedItem is not ProfileListItem selected)
         {
             return;
         }
@@ -386,8 +604,43 @@ public partial class MainWindow : Window
 
         selected.Profile.SyncStrategy = newStrategy;
         UpdateModeAvailability(newStrategy);
+
+        if (!_displayCapabilities.IsModeSupported(selected.Profile.TargetFpsMode, newStrategy))
+        {
+            TargetFpsMode fallbackMode = _displayCapabilities.IsModeSupported(TargetFpsMode.Cinematic30, newStrategy)
+                ? TargetFpsMode.Cinematic30
+                : TargetFpsMode.Off;
+
+            _logger.Info(
+                "UI",
+                $"Profile '{selected.ExeName}' mode {selected.Profile.TargetFpsMode} is unsupported under {newStrategy}; falling back to {fallbackMode}.");
+
+            selected.Profile.TargetFpsMode = fallbackMode;
+            _isLoadingUi = true;
+            try
+            {
+                ModeBalanced40Radio.IsChecked = fallbackMode == TargetFpsMode.Balanced40;
+                ModeLsfg3xRadio.IsChecked = fallbackMode == TargetFpsMode.Lsfg3xCompanion;
+                ModeCinematic30Radio.IsChecked = fallbackMode == TargetFpsMode.Cinematic30;
+                ModeOffRadio.IsChecked = fallbackMode == TargetFpsMode.Off;
+                LsfgHintCard.Visibility = Visibility.Collapsed;
+            }
+            finally
+            {
+                _isLoadingUi = false;
+            }
+
+            selected.NotifyLabelChanged();
+            UpdateQuickActivateButtonState();
+        }
+
         SaveConfigAndSyncWatcher();
-        _orchestrator.ReapplyIfActive(selected.Profile);
+
+        if (_orchestrator.ActiveProfile?.Id == selected.Profile.Id)
+        {
+            GameProfile snapshot = selected.Profile.Clone();
+            await RunBusyAsync("Updating active session...", () => _orchestrator.ReapplyIfActive(snapshot));
+        }
     }
 
     private void ProfileAutomationCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -447,12 +700,17 @@ public partial class MainWindow : Window
         SaveConfigAndSyncWatcher();
     }
 
-    private void QuickActivateButton_Click(object sender, RoutedEventArgs e)
+    private async void QuickActivateButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy)
+        {
+            return;
+        }
+
         if (_orchestrator.State != SessionState.Idle)
         {
             CancelCountdown();
-            _orchestrator.Deactivate();
+            await RunBusyAsync("Restoring desktop refresh rate & RTSS...", () => _orchestrator.Deactivate());
             return;
         }
 
@@ -474,14 +732,15 @@ public partial class MainWindow : Window
         }
 
         int delay = Math.Max(1, _config.Global.QuickActivateDelaySeconds);
-        _countdownProfile = selected.Profile;
+        _countdownProfile = selected.Profile.Clone();
         _countdownSecondsRemaining = delay;
         QuickActivateButton.Content = $"Cancel ({_countdownSecondsRemaining}s)";
-        SessionStatusMessageText.Text = $"Activating {selected.Profile.DisplayName} in {_countdownSecondsRemaining}s — switch to your game window...";
+        SessionStatusMessageText.Text = $"Activating {_countdownProfile.DisplayName} in {_countdownSecondsRemaining}s — switch to your game window...";
         _countdownTimer.Start();
+        UpdateQuickActivateButtonState();
     }
 
-    private void CountdownTimer_Tick(object? sender, EventArgs e)
+    private async void CountdownTimer_Tick(object? sender, EventArgs e)
     {
         _countdownSecondsRemaining--;
         if (_countdownSecondsRemaining > 0)
@@ -494,20 +753,23 @@ public partial class MainWindow : Window
         _countdownTimer.Stop();
         GameProfile? profileToActivate = _countdownProfile;
         _countdownProfile = null;
+        _countdownSecondsRemaining = 0;
 
-        if (profileToActivate is not null)
+        if (profileToActivate is not null && !_isBusy)
         {
-            bool ok = _orchestrator.ActivateProfile(profileToActivate, isManual: true);
-            if (!ok)
-            {
-                RefreshSessionBanner();
-            }
+            await RunBusyAsync(
+                $"Activating {profileToActivate.DisplayName}...",
+                () => _orchestrator.ActivateProfile(profileToActivate, isManual: true));
         }
 
-        UpdateQuickActivateButtonState();
+        if (!_isClosed)
+        {
+            UpdateQuickActivateButtonState();
+            RefreshSessionBanner();
+        }
     }
 
-    private void CancelCountdown()
+    private void CancelCountdown(bool refreshBanner = true)
     {
         if (_countdownTimer.IsEnabled)
         {
@@ -517,19 +779,56 @@ public partial class MainWindow : Window
         _countdownProfile = null;
         _countdownSecondsRemaining = 0;
         UpdateQuickActivateButtonState();
-        RefreshSessionBanner();
+        if (refreshBanner)
+        {
+            RefreshSessionBanner();
+        }
     }
 
-    private void DeactivateBannerButton_Click(object sender, RoutedEventArgs e)
+    private async void DeactivateBannerButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy)
+        {
+            return;
+        }
+
         CancelCountdown();
-        _orchestrator.Deactivate();
+        await RunBusyAsync("Restoring desktop refresh rate & RTSS...", () => _orchestrator.Deactivate());
     }
 
-    private void LaunchRtssButton_Click(object sender, RoutedEventArgs e)
+    private async void LaunchRtssButton_Click(object sender, RoutedEventArgs e)
     {
-        bool launched = _rtssService.TryLaunchRtss();
-        if (!launched)
+        if (_isBusy)
+        {
+            return;
+        }
+
+        bool startAttemptedOk = await RunBusyAsync("Launching RTSS...", async () =>
+        {
+            if (!_rtssService.TryLaunchRtss())
+            {
+                return false;
+            }
+
+            for (int i = 0; i < 16; i++)
+            {
+                if (_rtssService.IsRunning)
+                {
+                    return true;
+                }
+
+                await Task.Delay(300).ConfigureAwait(false);
+            }
+
+            return true;
+        });
+
+        if (_isClosed)
+        {
+            return;
+        }
+
+        if (!startAttemptedOk)
         {
             MessageBox.Show(
                 this,
@@ -539,15 +838,19 @@ public partial class MainWindow : Window
                 MessageBoxImage.Warning);
         }
 
-        RefreshSidebarAndEnvironment();
-        RefreshVerificationStatus();
+        await RefreshEnvironmentAndVerificationAsync();
     }
 
-    private void FixRtssPermissionsButton_Click(object sender, RoutedEventArgs e)
+    private async void FixRtssPermissionsButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isBusy)
+        {
+            return;
+        }
+
         MessageBoxResult confirm = MessageBox.Show(
             this,
-            "ConsoleMode will ask Windows (UAC) for administrator permission to grant Users modify access to the RTSS Profiles folder.\n\nProceed?",
+            "ConsoleMode will ask Windows (UAC) for administrator permission to grant your user account modify access to the RTSS Profiles folder.\n\nProceed?",
             "Grant RTSS Profile Permissions",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
@@ -557,9 +860,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool granted = _rtssService.RequestProfileWritePermissionElevation();
-        RefreshSidebarAndEnvironment();
-        RefreshVerificationStatus();
+        bool granted = await RunBusyAsync(
+            "Requesting RTSS folder permissions...",
+            () => _rtssService.RequestProfileWritePermissionElevation());
+
+        if (_isClosed)
+        {
+            return;
+        }
+
+        await RefreshEnvironmentAndVerificationAsync();
+        if (_isClosed)
+        {
+            return;
+        }
 
         if (!granted)
         {
@@ -572,10 +886,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void VerifyButton_Click(object sender, RoutedEventArgs e)
+    private async void VerifyButton_Click(object sender, RoutedEventArgs e)
     {
-        RefreshSidebarAndEnvironment();
-        RefreshVerificationStatus();
+        if (_isBusy)
+        {
+            return;
+        }
+
+        await RefreshEnvironmentAndVerificationAsync();
     }
 
     private void OpenLogsButton_Click(object sender, RoutedEventArgs e)
@@ -594,68 +912,83 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PostActivationVerifyTimer_Tick(object? sender, EventArgs e)
+    private async void PostActivationVerifyTimer_Tick(object? sender, EventArgs e)
     {
         _postActivationVerifyTimer.Stop();
-        if (_orchestrator.State != SessionState.Idle)
+        if (!_isClosed && _orchestrator.State != SessionState.Idle)
         {
-            RefreshSidebarAndEnvironment();
-            RefreshVerificationStatus();
+            await RefreshEnvironmentAndVerificationAsync();
         }
     }
 
-    private void Orchestrator_StateChanged(object? sender, EventArgs e)
+    private void SystemEvents_DisplaySettingsChanged(object? sender, EventArgs e)
     {
-        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        if (_isClosed || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
         {
             return;
         }
 
         Dispatcher.BeginInvoke(() =>
         {
-            RefreshSidebarAndEnvironment();
+            if (_isClosed)
+            {
+                return;
+            }
+
+            _displayChangedDebounceTimer.Stop();
+            _displayChangedDebounceTimer.Start();
+        });
+    }
+
+    private async void DisplayChangedDebounceTimer_Tick(object? sender, EventArgs e)
+    {
+        _displayChangedDebounceTimer.Stop();
+        if (!_isClosed)
+        {
+            _logger.Info("Display", "Detected Windows display settings change; refreshing monitor capabilities.");
+            await RefreshEnvironmentAndVerificationAsync();
+        }
+    }
+
+    private void Orchestrator_StateChanged(object? sender, EventArgs e)
+    {
+        if (_isClosed || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(async () =>
+        {
+            if (_isClosed)
+            {
+                return;
+            }
+
+            if (_orchestrator.State != SessionState.Idle && _countdownTimer.IsEnabled)
+            {
+                CancelCountdown(refreshBanner: false);
+            }
+
             RefreshSessionBanner();
             UpdateQuickActivateButtonState();
-            RefreshVerificationStatus();
 
             _postActivationVerifyTimer.Stop();
             if (_orchestrator.State != SessionState.Idle)
             {
                 _postActivationVerifyTimer.Start();
             }
+
+            await RefreshEnvironmentAndVerificationAsync();
         });
-    }
-
-    private void RefreshVerificationStatus()
-    {
-        SessionVerificationResult verification = _orchestrator.VerifyCurrentState();
-        VerifySummaryText.Text = verification.Summary;
-
-        bool hasIssue = !verification.RtssInstalled ||
-                        !verification.RtssRunning ||
-                        !verification.RtssWritable ||
-                        verification.LosslessScalingRtssLimit is > 0 ||
-                        !verification.DisplayHzMatchesTarget ||
-                        !verification.RtssLimitMatchesTarget;
-
-        if (hasIssue)
-        {
-            VerifyStatusDot.Fill = (Brush)FindResource("WarningBrush");
-        }
-        else if (_orchestrator.State != SessionState.Idle)
-        {
-            VerifyStatusDot.Fill = (Brush)FindResource("SuccessBrush");
-        }
-        else
-        {
-            VerifyStatusDot.Fill = (Brush)FindResource("AccentBrush");
-        }
     }
 
     private void RefreshSessionBanner()
     {
         SessionState state = _orchestrator.State;
-        SessionStatusMessageText.Text = _orchestrator.LastStatusMessage;
+        if (!_isBusy && !_countdownTimer.IsEnabled)
+        {
+            SessionStatusMessageText.Text = _orchestrator.LastStatusMessage;
+        }
 
         switch (state)
         {
@@ -677,6 +1010,8 @@ public partial class MainWindow : Window
                 DeactivateBannerButton.Visibility = Visibility.Collapsed;
                 break;
         }
+
+        RefreshActiveProfileIndicators();
     }
 
     private void UpdateQuickActivateButtonState()
@@ -684,6 +1019,7 @@ public partial class MainWindow : Window
         if (_countdownTimer.IsEnabled)
         {
             QuickActivateButton.Style = (Style)FindResource("DangerButtonStyle");
+            QuickActivateButton.IsEnabled = !_isBusy;
             return;
         }
 
@@ -691,13 +1027,14 @@ public partial class MainWindow : Window
         {
             QuickActivateButton.Content = "Deactivate Session";
             QuickActivateButton.Style = (Style)FindResource("DangerButtonStyle");
-            QuickActivateButton.IsEnabled = true;
+            QuickActivateButton.IsEnabled = !_isBusy;
             return;
         }
 
         QuickActivateButton.Content = "Quick Activate";
         QuickActivateButton.Style = (Style)FindResource("PrimaryButtonStyle");
-        QuickActivateButton.IsEnabled = ProfilesListBox.SelectedItem is ProfileListItem item &&
+        QuickActivateButton.IsEnabled = !_isBusy &&
+                                          ProfilesListBox.SelectedItem is ProfileListItem item &&
                                           item.Profile.TargetFpsMode != TargetFpsMode.Off;
     }
 
@@ -718,14 +1055,19 @@ public partial class MainWindow : Window
 
     private void Window_Closed(object? sender, EventArgs e)
     {
+        _isClosed = true;
         _countdownTimer.Stop();
         _postActivationVerifyTimer.Stop();
+        _displayChangedDebounceTimer.Stop();
+        SystemEvents.DisplaySettingsChanged -= SystemEvents_DisplaySettingsChanged;
         _orchestrator.StateChanged -= Orchestrator_StateChanged;
         _logger.EntryLogged -= Logger_EntryLogged;
     }
 
     private sealed class ProfileListItem(GameProfile profile) : INotifyPropertyChanged
     {
+        private bool _isActiveSession;
+
         public GameProfile Profile { get; } = profile;
         public string DisplayName => Profile.DisplayName;
         public string ExeName => Profile.ExeName;
@@ -737,6 +1079,23 @@ public partial class MainWindow : Window
             TargetFpsMode.Cinematic30 => "30 FPS",
             _ => "Off"
         };
+
+        public bool IsActiveSession
+        {
+            get => _isActiveSession;
+            set
+            {
+                if (_isActiveSession != value)
+                {
+                    _isActiveSession = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ActiveBadgeVisibility)));
+                }
+            }
+        }
+
+        public Visibility ActiveBadgeVisibility => _isActiveSession
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 

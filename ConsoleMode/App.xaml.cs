@@ -109,7 +109,10 @@ public partial class App : Application
             OpenLogsFolder);
 
         AppConfig config = _configStore.LoadConfig();
-        if (!config.Global.StartMinimizedToTray)
+        bool startInTrayArg = e.Args.Any(arg =>
+            string.Equals(arg, StartupService.TrayArgument, StringComparison.OrdinalIgnoreCase));
+
+        if (!startInTrayArg && !config.Global.StartMinimizedToTray)
         {
             _mainWindow.Show();
         }

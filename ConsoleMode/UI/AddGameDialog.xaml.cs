@@ -12,6 +12,7 @@ public partial class AddGameDialog : Window
 {
     private readonly IProcessWatcher _processWatcher;
     private readonly IRtssService _rtssService;
+    private string _lastAutoFilledDisplayName = string.Empty;
 
     public AddGameDialog(IProcessWatcher processWatcher, IRtssService rtssService)
     {
@@ -23,6 +24,33 @@ public partial class AddGameDialog : Window
 
     public string SelectedExeName { get; private set; } = string.Empty;
     public string SelectedDisplayName { get; private set; } = string.Empty;
+
+    internal static (bool IsValid, string? NormalizedExe, string? ErrorMessage) ValidateExeInput(
+        string? rawInput,
+        Func<string, bool> isProtectedExecutable,
+        bool showEmptyError)
+    {
+        string trimmed = rawInput?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return (false, null, showEmptyError ? "Choose a running game or browse for a .exe file." : null);
+        }
+
+        string normalizedExe = Path.GetFileName(trimmed);
+        if (!normalizedExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(normalizedExe)) ||
+            normalizedExe.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return (false, null, "Please select a valid .exe executable name (for example, eldenring.exe).");
+        }
+
+        if (isProtectedExecutable(normalizedExe))
+        {
+            return (false, null, $"'{normalizedExe}' is protected and cannot be capped by ConsoleMode.");
+        }
+
+        return (true, normalizedExe, null);
+    }
 
     private void LoadRunningApps()
     {
@@ -48,9 +76,12 @@ public partial class AddGameDialog : Window
         {
             string fileName = Path.GetFileName(dialog.FileName);
             ExeNameTextBox.Text = fileName;
-            if (string.IsNullOrWhiteSpace(DisplayNameTextBox.Text))
+            if (string.IsNullOrWhiteSpace(DisplayNameTextBox.Text) ||
+                string.Equals(DisplayNameTextBox.Text.Trim(), _lastAutoFilledDisplayName, StringComparison.Ordinal))
             {
-                DisplayNameTextBox.Text = Path.GetFileNameWithoutExtension(fileName);
+                string suggested = Path.GetFileNameWithoutExtension(fileName);
+                DisplayNameTextBox.Text = suggested;
+                _lastAutoFilledDisplayName = suggested;
             }
         }
     }
@@ -61,6 +92,7 @@ public partial class AddGameDialog : Window
         {
             ExeNameTextBox.Text = app.ExeName;
             DisplayNameTextBox.Text = app.WindowTitle;
+            _lastAutoFilledDisplayName = app.WindowTitle;
         }
     }
 
@@ -108,31 +140,22 @@ public partial class AddGameDialog : Window
 
     private bool ValidateInput(bool showEmptyError)
     {
-        string rawExe = ExeNameTextBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(rawExe))
+        (bool isValid, _, string? errorMessage) = ValidateExeInput(
+            ExeNameTextBox.Text,
+            _rtssService.IsProtectedExecutable,
+            showEmptyError);
+
+        if (!isValid)
         {
-            if (showEmptyError)
+            if (!string.IsNullOrWhiteSpace(errorMessage))
             {
-                ShowError("Choose a running game or browse for a .exe file.");
+                ShowError(errorMessage);
             }
             else
             {
                 ClearError();
             }
 
-            return false;
-        }
-
-        string normalizedExe = Path.GetFileName(rawExe);
-        if (!normalizedExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-        {
-            ShowError("Please select a valid .exe executable name (for example, eldenring.exe).");
-            return false;
-        }
-
-        if (_rtssService.IsProtectedExecutable(normalizedExe))
-        {
-            ShowError($"'{normalizedExe}' is protected and cannot be capped by ConsoleMode.");
             return false;
         }
 

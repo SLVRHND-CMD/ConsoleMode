@@ -12,8 +12,12 @@ public sealed class TrayManager : IDisposable
     private readonly Forms.ToolStripMenuItem _deactivateMenuItem;
     private readonly Forms.ToolStripMenuItem _openLogsMenuItem;
     private readonly Forms.ToolStripMenuItem _exitMenuItem;
-    private readonly Drawing.Icon _trayIcon;
-    private readonly nint _hIcon;
+    private readonly Drawing.Icon _idleIcon;
+    private readonly nint _idleHIcon;
+    private readonly Drawing.Icon _activeIcon;
+    private readonly nint _activeHIcon;
+    private readonly Drawing.Icon _warningIcon;
+    private readonly nint _warningHIcon;
     private bool _disposed;
 
     public TrayManager(
@@ -22,7 +26,9 @@ public sealed class TrayManager : IDisposable
         Action onOpenLogsRequested,
         Action onExitRequested)
     {
-        (_trayIcon, _hIcon) = CreateProgrammaticIcon();
+        (_idleIcon, _idleHIcon) = CreateProgrammaticIcon(Drawing.Color.FromArgb(59, 130, 246));
+        (_activeIcon, _activeHIcon) = CreateProgrammaticIcon(Drawing.Color.FromArgb(16, 185, 129));
+        (_warningIcon, _warningHIcon) = CreateProgrammaticIcon(Drawing.Color.FromArgb(245, 158, 11));
 
         _openMenuItem = new Forms.ToolStripMenuItem("Open ConsoleMode");
         _openMenuItem.Click += (_, _) => onOpenRequested();
@@ -48,7 +54,7 @@ public sealed class TrayManager : IDisposable
 
         _notifyIcon = new Forms.NotifyIcon
         {
-            Icon = _trayIcon,
+            Icon = _idleIcon,
             Text = "ConsoleMode - Ready",
             ContextMenuStrip = contextMenu,
             Visible = true
@@ -64,6 +70,15 @@ public sealed class TrayManager : IDisposable
         }
 
         _deactivateMenuItem.Enabled = state != SessionState.Idle;
+
+        bool isWarning = statusText.Contains("Warning", StringComparison.OrdinalIgnoreCase) ||
+                         statusText.Contains("not running", StringComparison.OrdinalIgnoreCase) ||
+                         statusText.Contains("Could not", StringComparison.OrdinalIgnoreCase) ||
+                         statusText.Contains("Failed", StringComparison.OrdinalIgnoreCase);
+
+        _notifyIcon.Icon = isWarning
+            ? _warningIcon
+            : (state != SessionState.Idle ? _activeIcon : _idleIcon);
 
         string tooltip = $"ConsoleMode - {statusText}";
         if (tooltip.Length > 63)
@@ -98,14 +113,26 @@ public sealed class TrayManager : IDisposable
         _disposed = true;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
-        _trayIcon.Dispose();
-        if (_hIcon != 0)
+        _idleIcon.Dispose();
+        _activeIcon.Dispose();
+        _warningIcon.Dispose();
+        if (_idleHIcon != 0)
         {
-            DestroyIcon(_hIcon);
+            DestroyIcon(_idleHIcon);
+        }
+
+        if (_activeHIcon != 0)
+        {
+            DestroyIcon(_activeHIcon);
+        }
+
+        if (_warningHIcon != 0)
+        {
+            DestroyIcon(_warningHIcon);
         }
     }
 
-    private static (Drawing.Icon Icon, nint Handle) CreateProgrammaticIcon()
+    private static (Drawing.Icon Icon, nint Handle) CreateProgrammaticIcon(Drawing.Color ringColor)
     {
         using var bitmap = new Drawing.Bitmap(32, 32);
         using var g = Drawing.Graphics.FromImage(bitmap);
@@ -113,7 +140,7 @@ public sealed class TrayManager : IDisposable
         g.Clear(Drawing.Color.Transparent);
 
         using var bgBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(24, 27, 32));
-        using var accentPen = new Drawing.Pen(Drawing.Color.FromArgb(59, 130, 246), 2.5f);
+        using var accentPen = new Drawing.Pen(ringColor, 2.5f);
         g.FillEllipse(bgBrush, 2, 2, 28, 28);
         g.DrawEllipse(accentPen, 2, 2, 28, 28);
 
