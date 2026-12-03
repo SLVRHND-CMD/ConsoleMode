@@ -193,7 +193,7 @@ public partial class MainWindow : Window
         else
         {
             MonitorCapabilityText.Text =
-                $"Max {_displayCapabilities.MaxRefreshRateHz}Hz detected — Cinematic 30 FPS available (120Hz+ required for 40 FPS).";
+                $"Max {_displayCapabilities.MaxRefreshRateHz}Hz detected — Performance 60 FPS & Cinematic 30 FPS available (120Hz+ required for 40 FPS).";
         }
 
         if (!isInstalled)
@@ -392,6 +392,7 @@ public partial class MainWindow : Window
 
             UpdateModeAvailability(profile.SyncStrategy);
 
+            ModePerformance60Radio.IsChecked = profile.TargetFpsMode == TargetFpsMode.Performance60;
             ModeBalanced40Radio.IsChecked = profile.TargetFpsMode == TargetFpsMode.Balanced40;
             ModeLsfg3xRadio.IsChecked = profile.TargetFpsMode == TargetFpsMode.Lsfg3xCompanion;
             ModeCinematic30Radio.IsChecked = profile.TargetFpsMode == TargetFpsMode.Cinematic30;
@@ -416,6 +417,7 @@ public partial class MainWindow : Window
 
     private void UpdateModeAvailability(SyncStrategy syncStrategy)
     {
+        ModePerformance60Radio.IsEnabled = _displayCapabilities.IsModeSupported(TargetFpsMode.Performance60, syncStrategy);
         ModeBalanced40Radio.IsEnabled = _displayCapabilities.IsModeSupported(TargetFpsMode.Balanced40, syncStrategy);
         ModeLsfg3xRadio.IsEnabled = _displayCapabilities.IsModeSupported(TargetFpsMode.Lsfg3xCompanion, syncStrategy);
         ModeCinematic30Radio.IsEnabled = _displayCapabilities.IsModeSupported(TargetFpsMode.Cinematic30, syncStrategy);
@@ -561,7 +563,11 @@ public partial class MainWindow : Window
         }
 
         TargetFpsMode newMode = TargetFpsMode.Off;
-        if (ModeBalanced40Radio.IsChecked == true)
+        if (ModePerformance60Radio.IsChecked == true)
+        {
+            newMode = TargetFpsMode.Performance60;
+        }
+        else if (ModeBalanced40Radio.IsChecked == true)
         {
             newMode = TargetFpsMode.Balanced40;
         }
@@ -607,9 +613,11 @@ public partial class MainWindow : Window
 
         if (!_displayCapabilities.IsModeSupported(selected.Profile.TargetFpsMode, newStrategy))
         {
-            TargetFpsMode fallbackMode = _displayCapabilities.IsModeSupported(TargetFpsMode.Cinematic30, newStrategy)
-                ? TargetFpsMode.Cinematic30
-                : TargetFpsMode.Off;
+            TargetFpsMode fallbackMode = _displayCapabilities.IsModeSupported(TargetFpsMode.Performance60, newStrategy)
+                ? TargetFpsMode.Performance60
+                : (_displayCapabilities.IsModeSupported(TargetFpsMode.Cinematic30, newStrategy)
+                    ? TargetFpsMode.Cinematic30
+                    : TargetFpsMode.Off);
 
             _logger.Info(
                 "UI",
@@ -619,6 +627,7 @@ public partial class MainWindow : Window
             _isLoadingUi = true;
             try
             {
+                ModePerformance60Radio.IsChecked = fallbackMode == TargetFpsMode.Performance60;
                 ModeBalanced40Radio.IsChecked = fallbackMode == TargetFpsMode.Balanced40;
                 ModeLsfg3xRadio.IsChecked = fallbackMode == TargetFpsMode.Lsfg3xCompanion;
                 ModeCinematic30Radio.IsChecked = fallbackMode == TargetFpsMode.Cinematic30;
@@ -727,7 +736,7 @@ public partial class MainWindow : Window
 
         if (selected.Profile.TargetFpsMode == TargetFpsMode.Off)
         {
-            SessionStatusMessageText.Text = "Select a 40 FPS, LSFG 3x, or 30 FPS mode before activating.";
+            SessionStatusMessageText.Text = "Select a 60 FPS, 40 FPS, LSFG 3x, or 30 FPS mode before activating.";
             return;
         }
 
@@ -1074,6 +1083,7 @@ public partial class MainWindow : Window
 
         public string ModeLabel => Profile.TargetFpsMode switch
         {
+            TargetFpsMode.Performance60 => "60 FPS",
             TargetFpsMode.Balanced40 => "40 FPS",
             TargetFpsMode.Lsfg3xCompanion => "LSFG 3x",
             TargetFpsMode.Cinematic30 => "30 FPS",

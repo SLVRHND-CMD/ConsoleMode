@@ -781,4 +781,73 @@ public sealed class SessionOrchestratorTests
         Assert.Equal(new RtssFramerateLimit(5994, 100), rtss.GetCurrentFramerateLimit("starfield.exe"));
         Assert.Null(configStore.Recovery);
     }
+
+    [Fact]
+    public void Performance60_FixedIntegerRefresh_CapsAt60AndSwitchesTo120Hz_ThenRestores144Hz()
+    {
+        var display = new FakeDisplayService();
+        var rtss = new FakeRtssService();
+        var watcher = new FakeProcessWatcher();
+        var configStore = new FakeConfigStore();
+        using var orchestrator = new SessionOrchestrator(display, rtss, watcher, new NoOpVrrProvider(), configStore);
+
+        var profile = new GameProfile
+        {
+            ExeName = "rdr2.exe",
+            DisplayName = "RDR2",
+            TargetFpsMode = TargetFpsMode.Performance60,
+            SyncStrategy = SyncStrategy.FixedIntegerRefresh
+        };
+
+        Assert.True(orchestrator.ActivateProfile(profile, isManual: true));
+        Assert.Equal(60, rtss.StoredLimits["rdr2.exe"]);
+        Assert.Equal(120, display.Capabilities.CurrentRefreshRateHz);
+        Assert.Equal(120, orchestrator.ActiveTargetRefreshRateHz);
+
+        SessionVerificationResult verify = orchestrator.VerifyCurrentState();
+        Assert.True(verify.RtssLimitMatchesTarget);
+        Assert.True(verify.DisplayHzMatchesTarget);
+
+        Assert.True(orchestrator.Deactivate());
+        Assert.Equal(144, display.Capabilities.CurrentRefreshRateHz);
+        Assert.Null(rtss.StoredLimits["rdr2.exe"]);
+    }
+
+    [Fact]
+    public void Performance60_On59HzDisplay_AppliesFractional5994Cap_AndVerifiesCleanly()
+    {
+        var display = new FakeDisplayService
+        {
+            Capabilities = new DisplayCapabilities
+            {
+                DeviceName = @"\\.\DISPLAY1",
+                Width = 1920,
+                Height = 1080,
+                BitsPerPel = 32,
+                CurrentRefreshRateHz = 59,
+                ExactRefreshRateHz = 60000.0 / 1001.0,
+                SupportedRefreshRatesHz = [59]
+            }
+        };
+        var rtss = new FakeRtssService();
+        var watcher = new FakeProcessWatcher();
+        var configStore = new FakeConfigStore();
+        using var orchestrator = new SessionOrchestrator(display, rtss, watcher, new NoOpVrrProvider(), configStore);
+
+        var profile = new GameProfile
+        {
+            ExeName = "rdr2.exe",
+            DisplayName = "RDR2",
+            TargetFpsMode = TargetFpsMode.Performance60,
+            SyncStrategy = SyncStrategy.FixedIntegerRefresh
+        };
+
+        Assert.True(orchestrator.ActivateProfile(profile, isManual: true));
+        Assert.Single(rtss.AppliedLimitDetails);
+        Assert.Equal(new RtssFramerateLimit(5994, 100), rtss.AppliedLimitDetails[0].Limit);
+
+        SessionVerificationResult verify = orchestrator.VerifyCurrentState();
+        Assert.True(verify.RtssLimitMatchesTarget);
+        Assert.Contains("59.94 FPS", verify.Summary);
+    }
 }

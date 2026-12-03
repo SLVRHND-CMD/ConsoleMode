@@ -5,7 +5,8 @@ public enum TargetFpsMode
     Off,
     Balanced40,
     Lsfg3xCompanion,
-    Cinematic30
+    Cinematic30,
+    Performance60
 }
 
 public enum SyncStrategy

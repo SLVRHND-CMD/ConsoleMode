@@ -197,4 +197,65 @@ public sealed class DisplayCapabilitiesTests
         RtssFramerateLimit limit = caps.GetTargetFramerateLimit(TargetFpsMode.Balanced40, SyncStrategy.Vrr, null);
         Assert.Equal(new RtssFramerateLimit(40, 0), limit);
     }
+
+    [Fact]
+    public void Performance60_Prefers120HzWhenSwitchingFrom165Or144Hz_AndKeepsCurrentWhenAlready60Multiple()
+    {
+        var caps165 = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 165,
+            SupportedRefreshRatesHz = [60, 120, 144, 165]
+        };
+
+        Assert.True(caps165.Supports60Fps);
+        Assert.True(caps165.IsModeSupported(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+        Assert.Equal(60, DisplayCapabilities.GetTargetFps(TargetFpsMode.Performance60));
+        Assert.Equal(120, caps165.GetBestRefreshRateHz(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+
+        var capsAlready60 = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 60,
+            SupportedRefreshRatesHz = [60, 120, 165]
+        };
+
+        Assert.Equal(60, capsAlready60.GetBestRefreshRateHz(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+    }
+
+    [Fact]
+    public void Performance60_On60HzAnd59HzDisplays_Selects60Or59HzAndFractional5994Cap()
+    {
+        var caps60 = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 60,
+            SupportedRefreshRatesHz = [50, 60]
+        };
+
+        Assert.True(caps60.IsModeSupported(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+        Assert.Equal(60, caps60.GetBestRefreshRateHz(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+        Assert.Equal(new RtssFramerateLimit(60, 0), caps60.GetTargetFramerateLimit(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh, 60));
+
+        var caps59 = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 59,
+            SupportedRefreshRatesHz = [59]
+        };
+
+        Assert.True(caps59.IsModeSupported(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+        Assert.Equal(59, caps59.GetBestRefreshRateHz(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh));
+        Assert.Equal(new RtssFramerateLimit(5994, 100), caps59.GetTargetFramerateLimit(TargetFpsMode.Performance60, SyncStrategy.FixedIntegerRefresh, 59));
+    }
+
+    [Fact]
+    public void Performance60_UnderVrr_ReturnsNullHzAndInteger60Cap()
+    {
+        var caps = new DisplayCapabilities
+        {
+            CurrentRefreshRateHz = 144,
+            SupportedRefreshRatesHz = [60, 144]
+        };
+
+        Assert.True(caps.IsModeSupported(TargetFpsMode.Performance60, SyncStrategy.Vrr));
+        Assert.Null(caps.GetBestRefreshRateHz(TargetFpsMode.Performance60, SyncStrategy.Vrr));
+        Assert.Equal(new RtssFramerateLimit(60, 0), caps.GetTargetFramerateLimit(TargetFpsMode.Performance60, SyncStrategy.Vrr, null));
+    }
 }

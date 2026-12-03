@@ -38,7 +38,7 @@
                                FontSize="20"
                                FontWeight="Bold"
                                Foreground="{StaticResource TextPrimaryBrush}" />
-                    <TextBlock Text="40 / 30 FPS Frame Pacer"
+                    <TextBlock Text="60 / 40 / 30 FPS Frame Pacer"
                                FontSize="12"
                                Foreground="{StaticResource TextSecondaryBrush}" />
                 </StackPanel>
@@ -249,7 +249,7 @@
                                        FontWeight="SemiBold"
                                        HorizontalAlignment="Center"
                                        Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="Add a game from the left sidebar to configure a smooth 40 FPS, Lossless Scaling 3x, or 30 FPS profile."
+                            <TextBlock Text="Add a game from the left sidebar to configure a smooth 60 FPS, 40 FPS, Lossless Scaling 3x, or 30 FPS profile."
                                        Style="{StaticResource MutedCaptionStyle}"
                                        TextAlignment="Center"
                                        MaxWidth="420"
@@ -300,6 +300,20 @@
                                 <TextBlock Text="Pick the frame pacing preset for this game. 40 FPS modes unlock automatically on 120Hz+ displays."
                                            Style="{StaticResource MutedCaptionStyle}"
                                            Margin="0,0,0,6" />
+
+                                <RadioButton x:Name="ModePerformance60Radio"
+                                             GroupName="TargetModeGroup"
+                                             Style="{StaticResource ModeOptionRadioStyle}"
+                                             ToolTipService.ShowOnDisabled="True"
+                                             ToolTip="Requires a 60Hz+ (or 59Hz/120Hz) display mode."
+                                             Checked="TargetModeRadio_Checked">
+                                    <StackPanel>
+                                        <TextBlock Text="Performance 60 FPS" FontWeight="SemiBold" />
+                                        <TextBlock Text="Smooth 60 FPS console performance mode (16.67 ms frame pacing at 120Hz or 60Hz)."
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </RadioButton>
 
                                 <RadioButton x:Name="ModeBalanced40Radio"
                                              GroupName="TargetModeGroup"
@@ -396,8 +410,8 @@
                                              Style="{StaticResource ModeOptionRadioStyle}"
                                              Checked="SyncStrategyRadio_Checked">
                                     <StackPanel>
-                                        <TextBlock Text="Fixed Refresh Rate (Recommended for 40 / 30 FPS)" FontWeight="SemiBold" />
-                                        <TextBlock Text="Uses 120Hz for 40 FPS, and keeps 120Hz (or 60Hz) for 30 FPS so every frame matches evenly."
+                                        <TextBlock Text="Fixed Refresh Rate (Recommended for 60 / 40 / 30 FPS)" FontWeight="SemiBold" />
+                                        <TextBlock Text="Uses 120Hz (or 60Hz) for 60 / 30 FPS and 120Hz for 40 FPS so every frame matches evenly."
                                                    FontSize="11.5"
                                                    Foreground="{StaticResource TextSecondaryBrush}" />
                                     </StackPanel>

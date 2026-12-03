@@ -1,11 +1,11 @@
 # ConsoleMode — Technical Specification
 
 ## 1. Overview
-**ConsoleMode** is a lightweight, x64 Windows desktop utility that brings a console-like **40 FPS (Balanced)**, **30 FPS (Cinematic)**, and **Lossless Scaling 3x (40 → 120 FPS)** experience to PC games with minimal setup. Designed for non-technical users with a clean, Lossless Scaling–inspired dark UI, it orchestrates native Windows display refresh-rate switching and RivaTuner Statistics Server (RTSS) frame pacing while idling quietly in the system tray.
+**ConsoleMode** is a lightweight, x64 Windows desktop utility that brings a console-like **60 FPS (Performance)**, **40 FPS (Balanced)**, **30 FPS (Cinematic)**, and **Lossless Scaling 3x (40 → 120 FPS)** experience to PC games with minimal setup. Designed for non-technical users with a clean, Lossless Scaling–inspired dark UI, it orchestrates native Windows display refresh-rate switching and RivaTuner Statistics Server (RTSS) frame pacing while idling quietly in the system tray.
 
 ### Goals
 - Zero-jargon UX modeled after Lossless Scaling (two-pane sidebar + settings cards + one-click Activate).
-- Flat, micro-stutter-free frame pacing via `RTSSHooks64.dll` (25.00 ms for 40 FPS, 33.33 ms for 30 FPS).
+- Flat, micro-stutter-free frame pacing via `RTSSHooks64.dll` (16.67 ms for 60 FPS, 25.00 ms for 40 FPS, 33.33 ms for 30 FPS).
 - Built-in **Lossless Scaling 3x Companion** preset that locks a 40 FPS base at 120Hz while automatically excluding `LosslessScaling.exe` from frame caps.
 - Automatic monitor capability detection (unlocks 40 FPS / LSFG 3x modes only on 120Hz+ displays).
 - Crash-safe display restoration so the user's desktop never gets stuck at 60Hz or 120Hz.
@@ -36,7 +36,7 @@ ConsoleMode.sln
 │   ├── App.xaml / App.xaml.cs          # Single-instance Mutex, crash recovery on startup, tray bootstrap
 │   ├── Models/
 │   │   ├── AppConfig.cs                # GlobalSettings + List<GameProfile>
-│   │   ├── GameProfile.cs              # ExeName, DisplayName, TargetFpsMode (Balanced40, Cinematic30, Lsfg3xCompanion, Off), SyncStrategy, AutoApply
+│   │   ├── GameProfile.cs              # ExeName, DisplayName, TargetFpsMode (Performance60, Balanced40, Cinematic30, Lsfg3xCompanion, Off), SyncStrategy, AutoApply
 │   │   ├── DisplayCapabilities.cs      # Current Hz, supported Hz list, 40 FPS / 30 FPS / LSFG 3x eligibility
 │   │   └── RecoveryState.cs            # Pre-game desktop Hz & active RTSS profile snapshot
 │   ├── Services/
