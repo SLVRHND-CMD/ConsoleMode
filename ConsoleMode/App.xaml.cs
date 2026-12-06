@@ -47,8 +47,8 @@ public partial class App : Application
             if (!TrySignalExistingInstance())
             {
                 MessageBox.Show(
-                    "ConsoleMode is already running in the system tray.",
-                    "ConsoleMode",
+                    "ConsoleMode Lite is already running in the system tray.",
+                    "ConsoleMode Lite",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
             }
@@ -59,7 +59,7 @@ public partial class App : Application
 
         _logger = new AppLogger();
         string version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0";
-        _logger.Info("App", $"ConsoleMode v{version} starting on {Environment.OSVersion}. Log file: '{_logger.CurrentLogFilePath}'.");
+        _logger.Info("App", $"ConsoleMode Lite v{version} starting on {Environment.OSVersion}. Log file: '{_logger.CurrentLogFilePath}'.");
 
         RegisterGlobalExceptionHandlers();
         SystemEvents.SessionEnding += OnSystemSessionEnding;

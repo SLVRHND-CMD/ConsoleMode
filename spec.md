@@ -1,7 +1,7 @@
-# ConsoleMode — Technical Specification
+# ConsoleMode Lite — Technical Specification
 
 ## 1. Overview
-**ConsoleMode** is a lightweight, x64 Windows desktop utility that brings a console-like **60 FPS (Performance)**, **40 FPS (Balanced)**, **30 FPS (Cinematic)**, and **Lossless Scaling 3x (40 → 120 FPS)** experience to PC games with minimal setup. Designed for non-technical users with a clean, Lossless Scaling–inspired dark UI, it orchestrates native Windows display refresh-rate switching and RivaTuner Statistics Server (RTSS) frame pacing while idling quietly in the system tray.
+**ConsoleMode Lite** is a lightweight, anti-cheat-safe x64 Windows desktop utility that brings a console-like **60 FPS (Performance)**, **40 FPS (Balanced)**, **30 FPS (Cinematic)**, and **Lossless Scaling 3x (40 → 120 FPS)** experience to PC games with minimal setup. Designed for non-technical users with a clean, Lossless Scaling–inspired dark UI, it orchestrates native Windows display refresh-rate switching and RivaTuner Statistics Server (RTSS) frame pacing while idling quietly in the system tray. *(For the standalone native-hook edition with no RTSS dependency, see [ConsoleMode Pro](https://github.com/SLVRHND-CMD/ConsoleModePro).)*
 
 ### Goals
 - Zero-jargon UX modeled after Lossless Scaling (two-pane sidebar + settings cards + one-click Activate).

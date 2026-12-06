@@ -1,8 +1,8 @@
 <div align="center">
 
-# ConsoleMode
+# ConsoleMode Lite
 
-**Console-grade 60 / 40 / 30 FPS frame pacing and automatic refresh-rate switching for Windows PC gaming — zero bloat, quiet in your tray.**
+**Lightweight, anti-cheat-safe 60 / 40 / 30 FPS frame pacing and automatic refresh-rate switching for Windows PC gaming — zero DLL injection, quiet in your tray.**
 
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows)](https://dotnet.microsoft.com/)
 [![Runtime](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
@@ -13,17 +13,24 @@
 
 ---
 
-### Personal Project Note
+### Looking for the All-in-One Standalone Edition?
 
-> **ConsoleMode** is a personal hobby project I'm building for my own PC gaming setup and sharing openly to save progress. Feel free to explore, fork, or adapt it for your own rig — it is provided as-is without formal support or automated installers yet.
+> **ConsoleMode Lite** (this repo) is the lightweight, zero-injection orchestrator built around RTSS so multiplayer and anti-cheat games stay safe.
+> Looking for a **standalone, no-RTSS-required** native engine with built-in DirectX hooking, sub-millisecond frame pacing, and future built-in Frame Gen & OSD? Check out **[ConsoleMode Pro](https://github.com/SLVRHND-CMD/ConsoleModePro)**.
 
 ---
 
-## Why ConsoleMode?
+### Personal Project Note
+
+> **ConsoleMode Lite** is a personal hobby project I'm building for my own PC gaming setup and sharing openly to save progress. Feel free to explore, fork, or adapt it for your own rig — it is provided as-is without formal support or automated installers yet.
+
+---
+
+## Why ConsoleMode Lite?
 
 Modern consoles feel smooth at **40 FPS** and **30 FPS** even on heavy AAA games because the display refresh rate divides evenly into the frame rate (120Hz ÷ 3 = 40 FPS, 60Hz ÷ 2 = 30 FPS) and every frame arrives on an exact beat. On PC, manually switching Windows refresh rates before launching a game, opening RivaTuner Statistics Server (RTSS) to type per-game FPS caps, and remembering to switch everything back afterward gets tedious fast.
 
-**ConsoleMode** automates the entire ritual in one lightweight dark-mode window that lives quietly in your system tray:
+**ConsoleMode Lite** automates the entire ritual in one lightweight dark-mode window that lives quietly in your system tray:
 - **Zero-jargon presets** modeled after *Lossless Scaling*'s clean two-pane layout.
 - **Flat, micro-stutter-free frame pacing** orchestrated through RTSS's official `RTSSHooks64.dll` (no custom DLL injection, so anti-cheat stays happy).
 - **Automatic launch & exit restoration** so your desktop never gets stuck at 60Hz or 120Hz.

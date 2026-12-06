@@ -30,7 +30,7 @@ public sealed class TrayManager : IDisposable
         (_activeIcon, _activeHIcon) = CreateProgrammaticIcon(Drawing.Color.FromArgb(16, 185, 129));
         (_warningIcon, _warningHIcon) = CreateProgrammaticIcon(Drawing.Color.FromArgb(245, 158, 11));
 
-        _openMenuItem = new Forms.ToolStripMenuItem("Open ConsoleMode");
+        _openMenuItem = new Forms.ToolStripMenuItem("Open ConsoleMode Lite");
         _openMenuItem.Click += (_, _) => onOpenRequested();
 
         _deactivateMenuItem = new Forms.ToolStripMenuItem("Deactivate Session")
@@ -55,7 +55,7 @@ public sealed class TrayManager : IDisposable
         _notifyIcon = new Forms.NotifyIcon
         {
             Icon = _idleIcon,
-            Text = "ConsoleMode - Ready",
+            Text = "ConsoleMode Lite - Ready",
             ContextMenuStrip = contextMenu,
             Visible = true
         };
@@ -80,7 +80,7 @@ public sealed class TrayManager : IDisposable
             ? _warningIcon
             : (state != SessionState.Idle ? _activeIcon : _idleIcon);
 
-        string tooltip = $"ConsoleMode - {statusText}";
+        string tooltip = $"ConsoleMode Lite - {statusText}";
         if (tooltip.Length > 63)
         {
             tooltip = tooltip[..60] + "...";
